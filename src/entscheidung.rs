@@ -64,6 +64,8 @@ pub struct Eintrag {
     pub grund: String,
     pub vorschlag: Entscheidung,
     pub entscheidung: Entscheidung,
+    /// Vom Benutzer abgehakt, auch wenn es beim Vorschlag bleibt
+    pub bestaetigt: bool,
 }
 impl Eintrag {
     /// Bezeichnung der Variante, wenn das Item zu diesem Produkt gehoert: alles, was nicht im Produktnamen steckt
@@ -116,6 +118,14 @@ impl Eintrag {
     pub fn geaendert(&self) -> bool {
         self.vorschlag != self.entscheidung
     }
+    /// Hat der Benutzer hier etwas entschieden oder abgehakt?
+    pub fn bearbeitet(&self) -> bool {
+        self.bestaetigt || self.geaendert()
+    }
+    pub fn verwerfe(&mut self) {
+        self.entscheidung = self.vorschlag.clone();
+        self.bestaetigt = false;
+    }
     /// Eindeutiger Name fuer die gespeicherten Entscheidungen
     fn schluessel(&self) -> String {
         format!("{}|{}", self.item.typ, self.item.name)
@@ -146,6 +156,17 @@ enum Gespeichert {
     Ignore { odoo: String, id: String },
     Offen,
 }
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Ablage {
+    #[serde(flatten)]
+    was: Gespeichert,
+    /// Aeltere Dateien kennen das Feld nicht, dort stehen nur bewusst getroffene Entscheidungen
+    #[serde(default = "ja")]
+    bestaetigt: bool,
+}
+fn ja() -> bool {
+    true
+}
 const DATEI: &str = "entscheidungen.json";
 
 impl Arbeitsstand {
@@ -157,20 +178,20 @@ impl Arbeitsstand {
             for (v, f) in g.varianten {
                 let aufteilung = if einzeln { (f.item.name.clone(), String::new()) } else { (g.produkt.clone(), v.unwrap_or_else(|| "Default".into())) };
                 let e = Entscheidung::Produkt { name: aufteilung.0.clone(), variante: aufteilung.1.clone(), kategorie: g.kategorie.clone() };
-                eintraege.push(Eintrag { item: f.item, herkunft: Herkunft::NeuesProdukt, kategorie: g.kategorie.clone(), aufteilung, vermutlich: None, grund: String::new(), vorschlag: e.clone(), entscheidung: e });
+                eintraege.push(Eintrag { item: f.item, herkunft: Herkunft::NeuesProdukt, kategorie: g.kategorie.clone(), aufteilung, vermutlich: None, grund: String::new(), vorschlag: e.clone(), entscheidung: e, bestaetigt: false });
             }
         }
         for (i, vs) in a.ergaenzungen {
             for (v, item) in vs {
                 let p = &liste.produkte[i];
                 let e = Entscheidung::Variante { produkt: i, variante: v.clone() };
-                eintraege.push(Eintrag { item, herkunft: Herkunft::FehlendeVariante, kategorie: p.kategorie.clone(), aufteilung: (sauber(&p.name), v), vermutlich: None, grund: String::new(), vorschlag: e.clone(), entscheidung: e });
+                eintraege.push(Eintrag { item, herkunft: Herkunft::FehlendeVariante, kategorie: p.kategorie.clone(), aufteilung: (sauber(&p.name), v), vermutlich: None, grund: String::new(), vorschlag: e.clone(), entscheidung: e, bestaetigt: false });
             }
         }
         let unklar = |l: Vec<Unsicher>, herkunft| {
             l.into_iter().map(move |u| {
                 let aufteilung = (u.aufteilung.0, u.aufteilung.1.unwrap_or_default());
-                Eintrag { item: u.item, herkunft, kategorie: u.kategorie, aufteilung, vermutlich: Some((sauber(&u.vermutlich), u.produkt)), grund: u.grund.into(), vorschlag: Entscheidung::Offen, entscheidung: Entscheidung::Offen }
+                Eintrag { item: u.item, herkunft, kategorie: u.kategorie, aufteilung, vermutlich: Some((sauber(&u.vermutlich), u.produkt)), grund: u.grund.into(), vorschlag: Entscheidung::Offen, entscheidung: Entscheidung::Offen, bestaetigt: false }
             })
         };
         eintraege.extend(unklar(a.unsicher, Herkunft::Unsicher));
@@ -232,7 +253,7 @@ impl Arbeitsstand {
     /// Alle Entscheidungen verwerfen, es gelten wieder die Vorschlaege
     pub fn setze_zurueck(&mut self) {
         for e in &mut self.eintraege {
-            e.entscheidung = e.vorschlag.clone();
+            e.verwerfe();
         }
     }
     /// Kategorien der Liste und der neuen Eintraege
@@ -329,7 +350,7 @@ impl Arbeitsstand {
     /// Uebernimmt gespeicherte Entscheidungen. Was nicht mehr passt, bleibt beim Vorschlag.
     pub fn lade_entscheidungen(&mut self, ordner: &Path) -> usize {
         let Ok(t) = fs::read_to_string(Self::pfad(ordner)) else { return 0 };
-        let alle: BTreeMap<String, Gespeichert> = match serde_json::from_str(&t) {
+        let alle: BTreeMap<String, Ablage> = match serde_json::from_str(&t) {
             Ok(a) => a,
             Err(_) => {
                 self.warnungen.push("Die gespeicherten Entscheidungen sind nicht lesbar und wurden nicht übernommen.".into());
@@ -339,7 +360,8 @@ impl Arbeitsstand {
         let mut n = 0;
         for i in 0..self.eintraege.len() {
             let Some(g) = alle.get(&self.eintraege[i].schluessel()) else { continue };
-            let e = match g.clone() {
+            let bestaetigt = g.bestaetigt;
+            let e = match g.was.clone() {
                 Gespeichert::Produkt { name, variante, kategorie } => Some(Entscheidung::Produkt { name, variante, kategorie }),
                 Gespeichert::Variante { id, produkt, variante } => {
                     let passt = |p: &Produkt| p.id == id && sauber(&p.name) == produkt;
@@ -352,16 +374,19 @@ impl Arbeitsstand {
                 Gespeichert::Ignore { odoo, id } => Some(Entscheidung::Ignore { odoo, id }),
                 Gespeichert::Offen => Some(Entscheidung::Offen),
             };
-            n += e.is_some_and(|e| self.setze(i, e).is_ok()) as usize;
+            if e.is_some_and(|e| self.setze(i, e).is_ok()) {
+                self.eintraege[i].bestaetigt = bestaetigt;
+                n += 1;
+            }
         }
         n
     }
-    /// Speichert alles, was vom Vorschlag abweicht. Entscheidungen zu Items, die gerade nicht vorkommen, bleiben erhalten.
+    /// Speichert alles, was bestaetigt ist oder vom Vorschlag abweicht. Entscheidungen zu Items, die gerade nicht vorkommen, bleiben erhalten.
     pub fn speichere_entscheidungen(&self, ordner: &Path) -> Result<()> {
         let pfad = Self::pfad(ordner);
-        let mut alle: BTreeMap<String, Gespeichert> = fs::read_to_string(&pfad).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut alle: BTreeMap<String, Ablage> = fs::read_to_string(&pfad).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         for e in &self.eintraege {
-            if !e.geaendert() {
+            if !e.bearbeitet() {
                 alle.remove(&e.schluessel());
                 continue;
             }
@@ -378,7 +403,7 @@ impl Arbeitsstand {
                 Entscheidung::Ignore { odoo, id } => Gespeichert::Ignore { odoo, id },
                 Entscheidung::Offen => Gespeichert::Offen,
             };
-            alle.insert(e.schluessel(), g);
+            alle.insert(e.schluessel(), Ablage { was: g, bestaetigt: e.bestaetigt });
         }
         let teil = pfad.with_extension("teil");
         let schreibe = || -> Result<()> {
@@ -461,7 +486,7 @@ mod tests {
         let i: Vec<Item> = i;
         for (x, (v, p)) in i.into_iter().skip(1).zip([("Giocoso Helmet Azure Ivory", 1), ("Invictus Helmet Blue 2951", 2), ("Quantanium Helmet", 3)]) {
             let (aufteilung, vermutlich) = ((x.name.clone(), String::new()), Some((v.to_owned(), p)));
-            s.eintraege.push(Eintrag { item: x, herkunft: Herkunft::Unsicher, kategorie: HELM.into(), aufteilung, vermutlich, grund: String::new(), vorschlag: Entscheidung::Offen, entscheidung: Entscheidung::Offen });
+            s.eintraege.push(Eintrag { item: x, herkunft: Herkunft::Unsicher, kategorie: HELM.into(), aufteilung, vermutlich, grund: String::new(), vorschlag: Entscheidung::Offen, entscheidung: Entscheidung::Offen, bestaetigt: false });
         }
         let u = |produkt, wert_id: &str, name: &str, variante: &str| Entscheidung::Umbenennen { produkt, wert_id: wert_id.into(), name: name.into(), variante: variante.into() };
         let soll = [u(1, "variantID11", "Giocoso Helmet", "Ivory"), u(2, "variantID20", "Invictus Helmet", "Blue"), u(3, "", "Quantainium Helmet", "")];
@@ -484,6 +509,25 @@ mod tests {
         s.setze_zurueck();
         assert_eq!(s.lade_entscheidungen(&ordner), 3);
         std::fs::remove_dir_all(ordner).unwrap();
+    }
+    #[test]
+    fn bestaetigt_wird_gemerkt() {
+        let ordner = std::env::temp_dir().join(format!("sc-abgleich-best-{}", std::process::id()));
+        let mut s = stand();
+        let (tan, blau) = (suche(&s, "Odyssey Helmet Tan"), suche(&s, "Nova Helmet Blue"));
+        s.eintraege[tan].bestaetigt = true; // Vorschlag passt
+        s.setze(blau, Entscheidung::Offen).unwrap(); // geaendert, aber nicht abgehakt
+        s.speichere_entscheidungen(&ordner).unwrap();
+        let mut n = stand();
+        assert_eq!(n.lade_entscheidungen(&ordner), 2);
+        assert!(n.eintraege[tan].bestaetigt && !n.eintraege[tan].geaendert());
+        assert!(!n.eintraege[blau].bestaetigt && n.eintraege[blau].geaendert());
+        // Datei aus einer Version ohne das Feld
+        fs::write(ordner.join(DATEI), r#"{"Char_Armor_Helmet|Nova Helmet Blue":{"art":"ignore","odoo":"","id":""}}"#).unwrap();
+        let mut n = stand();
+        assert_eq!(n.lade_entscheidungen(&ordner), 1);
+        assert!(n.eintraege[blau].bestaetigt);
+        fs::remove_dir_all(ordner).unwrap();
     }
     #[test]
     fn ids_bleiben_gleich() {

@@ -10,7 +10,7 @@ use std::path::Path;
 #[derive(Clone, Copy, PartialEq)]
 enum Umfang {
     Markiert,
-    Geaendert,
+    Bestaetigt,
     Alle,
 }
 pub enum Aktion {
@@ -47,9 +47,9 @@ impl SheetAnsicht {
         }
         self.probleme = ansicht.map(|a| ids::pruefe(&a.stand.liste)).unwrap_or_default();
         if let Some(a) = ansicht {
-            self.umfang = match (a.markiert().len(), a.stand.eintraege.iter().any(|e| e.geaendert())) {
+            self.umfang = match (a.markiert().len(), a.bestaetigt() > 0) {
                 (1.., _) => Umfang::Markiert,
-                (_, true) => Umfang::Geaendert,
+                (_, true) => Umfang::Bestaetigt,
                 _ => Umfang::Alle,
             };
         }
@@ -61,7 +61,7 @@ impl SheetAnsicht {
         self.bestaetigen = false;
         let nur = |i: usize| match self.umfang {
             Umfang::Markiert => a.markiert().contains(&i),
-            Umfang::Geaendert => a.stand.eintraege[i].geaendert(),
+            Umfang::Bestaetigt => a.stand.eintraege[i].bestaetigt,
             Umfang::Alle => true,
         };
         match Schreibplan::baue(&a.stand, nur, self.arten, self.anpassen.then_some(&self.probleme[..])) {
@@ -101,8 +101,7 @@ impl SheetAnsicht {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.label("Einträge:");
-            let geaendert = a.stand.eintraege.iter().filter(|e| e.geaendert()).count();
-            for (u, t, n) in [(Umfang::Markiert, "nur markierte", a.markiert().len()), (Umfang::Geaendert, "nur von dir entschiedene", geaendert), (Umfang::Alle, "alle Vorschläge", a.stand.eintraege.len())] {
+            for (u, t, n) in [(Umfang::Markiert, "nur markierte", a.markiert().len()), (Umfang::Bestaetigt, "nur bestätigte", a.bestaetigt()), (Umfang::Alle, "alle Vorschläge", a.stand.eintraege.len())] {
                 self.veraltet |= ui.add_enabled_ui(n > 0, |ui| ui.radio_value(&mut self.umfang, u, format!("{t} ({n})")).changed()).inner;
             }
         });

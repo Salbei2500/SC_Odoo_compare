@@ -28,11 +28,13 @@ Zu jedem fehlenden oder unklaren Eintrag macht das Programm einen Vorschlag. Zei
 
 „Name anpassen“ gibt es bei „Prüfen“ und „Andere Schreibweise“. Die neuen Namen gehören auch in die eigene Liste, sonst erscheinen die Items wieder.
 
-Mit Strg oder Umschalt lassen sich mehrere Einträge auf einmal entscheiden. Ein Stern markiert eigene Entscheidungen. Sie bleiben gespeichert und gelten auch beim nächsten Abgleich.
+Mit Strg oder Umschalt lassen sich mehrere Einträge auf einmal entscheiden. Ein Stern heißt: weicht vom Vorschlag ab.
+
+Das Häkchen „Bestätigt“ zeigt, was schon geprüft ist. „Übernehmen“ setzt es automatisch, „Nur bestätigen“ hakt markierte Einträge ab, ohne etwas zu ändern. Nach „Bestätigt“ und „Noch nicht bestätigt“ lässt sich filtern. Entscheidungen und Häkchen bleiben gespeichert.
 
 ## Ins Google Sheet schreiben
 
-Im Bereich „Google Sheet“ zeigt eine Vorschau jede Änderung, bevor sie geschrieben wird. Wählbar sind nur markierte Einträge, nur selbst entschiedene oder alle Vorschläge.
+Im Bereich „Google Sheet“ zeigt eine Vorschau jede Änderung, bevor sie geschrieben wird. Wählbar sind nur markierte Einträge, nur bestätigte oder alle Vorschläge.
 
 Einmal einrichten:
 

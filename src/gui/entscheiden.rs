@@ -11,6 +11,8 @@ use std::path::Path;
 #[derive(Clone, Copy, PartialEq)]
 enum Filter {
     Alle,
+    Bestaetigt,
+    Unbestaetigt,
     Geaendert,
     Art(Art),
 }
@@ -112,6 +114,8 @@ impl Ansicht {
             let e = &self.stand.eintraege[*i];
             let f = match self.filter {
                 Filter::Alle => true,
+                Filter::Bestaetigt => e.bestaetigt,
+                Filter::Unbestaetigt => !e.bestaetigt,
                 Filter::Geaendert => e.geaendert(),
                 Filter::Art(a) => e.entscheidung.art() == a,
             };
@@ -185,9 +189,12 @@ impl Ansicht {
         let mut fehler = vec![];
         let mut rest = BTreeSet::new();
         for (i, e) in neu {
-            if let Err(e) = self.stand.setze(i, e) {
-                fehler.push(format!("{e:#}."));
-                rest.insert(i);
+            match self.stand.setze(i, e) {
+                Ok(()) => self.stand.eintraege[i].bestaetigt = true,
+                Err(e) => {
+                    fehler.push(format!("{e:#}."));
+                    rest.insert(i);
+                }
             }
         }
         self.stand.ziehe_namen_mit();
@@ -204,10 +211,21 @@ impl Ansicht {
     }
     fn vorschlag(&mut self, ordner: &Path) {
         for i in std::mem::take(&mut self.auswahl) {
-            self.stand.eintraege[i].entscheidung = self.stand.eintraege[i].vorschlag.clone();
+            self.stand.eintraege[i].verwerfe();
         }
         self.formular = None;
         self.abschluss(ordner);
+    }
+    /// Eintraege so abhaken, wie sie gerade stehen
+    fn bestaetige(&mut self, welche: &[usize], ja: bool, ordner: &Path) {
+        for i in welche {
+            self.stand.eintraege[*i].bestaetigt = ja;
+        }
+        self.abschluss(ordner);
+    }
+    /// Bestaetigte Eintraege, aus denen etwas folgt (Offene nicht)
+    pub fn bestaetigt(&self) -> usize {
+        self.stand.eintraege.iter().filter(|e| e.bestaetigt && e.entscheidung != Entscheidung::Offen).count()
     }
     fn abschluss(&mut self, ordner: &Path) {
         self.fehler = self.stand.speichere_entscheidungen(ordner).err().map(|e| format!("{e:#}"));
@@ -237,13 +255,13 @@ impl Ansicht {
         if self.formular.is_some() {
             egui::Panel::bottom("entscheidung").exact_size(190.0).show(ui, |ui| self.formular(ui, ordner));
         }
-        egui::CentralPanel::default().show(ui, |ui| self.tabelle(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.tabelle(ui, ordner));
         std::mem::take(&mut self.veraendert)
     }
     fn kopf(&mut self, ui: &mut egui::Ui, ordner: &Path) {
         let s = &self.stand;
         let ignoriert = if s.ignoriert > 0 { format!(", {} davon über dein Blatt „Ignore“", s.ignoriert) } else { String::new() };
-        ui.label(format!("{} Spiel-Items verglichen, {} stehen schon in deiner Liste{ignoriert}.", s.items, s.vorhanden));
+        ui.label(format!("{} Spiel-Items verglichen, {} stehen schon in deiner Liste{ignoriert}. Bestätigt: {} von {} Einträgen.", s.items, s.vorhanden, s.eintraege.iter().filter(|e| e.bestaetigt).count(), s.eintraege.len()));
         let umbenannt = if self.zahlen.umbenannt > 0 { format!(" Geänderte Namen: {}.", self.zahlen.umbenannt) } else { String::new() };
         ui.label(format!(
             "In die Excel kommen {} neue Produkte, {} neue Varianten für {} vorhandene Produkte und {} neue Ignore-Einträge. Offen: {}.{umbenannt}",
@@ -286,11 +304,13 @@ impl Ansicht {
             mit_einfuegen(ui.add(egui::TextEdit::singleline(&mut self.suche).hint_text("Suchen").desired_width(200.0)));
             let text = |f: Filter| match f {
                 Filter::Alle => "Alle Entscheidungen",
-                Filter::Geaendert => "Von dir geändert",
+                Filter::Bestaetigt => "Bestätigt",
+                Filter::Unbestaetigt => "Noch nicht bestätigt",
+                Filter::Geaendert => "Vom Vorschlag abweichend",
                 Filter::Art(a) => art_text(a),
             };
             egui::ComboBox::from_id_salt("filter").selected_text(text(self.filter)).width(160.0).show_ui(ui, |ui| {
-                for f in [Filter::Alle, Filter::Geaendert, Filter::Art(Art::Produkt), Filter::Art(Art::Variante), Filter::Art(Art::Umbenennen), Filter::Art(Art::Ignore), Filter::Art(Art::Offen)] {
+                for f in [Filter::Alle, Filter::Bestaetigt, Filter::Unbestaetigt, Filter::Geaendert, Filter::Art(Art::Produkt), Filter::Art(Art::Variante), Filter::Art(Art::Umbenennen), Filter::Art(Art::Ignore), Filter::Art(Art::Offen)] {
                     ui.selectable_value(&mut self.filter, f, text(f));
                 }
             });
@@ -299,7 +319,7 @@ impl Ansicht {
                 self.auswahl = sicht.into_iter().collect();
                 self.fuelle_formular();
             }
-            let geaendert = self.stand.eintraege.iter().filter(|e| e.geaendert()).count();
+            let geaendert = self.stand.eintraege.iter().filter(|e| e.bearbeitet()).count();
             if geaendert > 0 {
                 if self.zuruecksetzen {
                     ui.label(format!("{geaendert} Entscheidungen verwerfen?"));
@@ -323,7 +343,7 @@ impl Ansicht {
         }
         ui.add_space(2.0);
     }
-    fn tabelle(&mut self, ui: &mut egui::Ui) {
+    fn tabelle(&mut self, ui: &mut egui::Ui, ordner: &Path) {
         let sicht = self.sichtbar();
         if sicht.is_empty() {
             ui.label("Keine Treffer.");
@@ -331,7 +351,7 @@ impl Ansicht {
         }
         let breite = ui.available_width();
         let dunkel = ui.visuals().dark_mode;
-        let mut geklickt = None;
+        let (mut geklickt, mut abgehakt) = (None, None);
         let letzte = if matches!(self.herkunft, Herkunft::Unsicher) { "Grund" } else { "Kategorie" };
         TableBuilder::new(ui)
             .id_salt(self.herkunft as usize)
@@ -339,12 +359,13 @@ impl Ansicht {
             .auto_shrink(false)
             .sense(egui::Sense::click())
             .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::initial(breite * 0.31).at_least(120.0).clip(true).resizable(true))
+            .column(Column::exact(76.0))
+            .column(Column::initial(breite * 0.28).at_least(120.0).clip(true).resizable(true))
             .column(Column::initial(115.0).at_least(80.0).clip(true).resizable(true))
-            .column(Column::initial(breite * 0.36).at_least(100.0).clip(true).resizable(true))
+            .column(Column::initial(breite * 0.33).at_least(100.0).clip(true).resizable(true))
             .column(Column::remainder().clip(true))
             .header(22.0, |mut h| {
-                for k in ["Name im Spiel", "Entscheidung", "Produkt und Variante", letzte] {
+                for k in ["Bestätigt", "Name im Spiel", "Entscheidung", "Produkt und Variante", letzte] {
                     h.col(|ui| {
                         ui.strong(k);
                     });
@@ -358,6 +379,20 @@ impl Ansicht {
                     let zelle = |ui: &mut egui::Ui, t: RichText| {
                         ui.add(egui::Label::new(t).truncate().selectable(false));
                     };
+                    z.col(|ui| {
+                        ui.add_space(24.0);
+                        let mut haken = e.bestaetigt;
+                        if haken {
+                            let w = &mut ui.visuals_mut().widgets;
+                            for v in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                                v.bg_fill = Color32::from_rgb(25, 130, 70);
+                                v.fg_stroke = egui::Stroke::new(2.0, Color32::WHITE);
+                            }
+                        }
+                        if ui.checkbox(&mut haken, "").changed() {
+                            abgehakt = Some((i, haken));
+                        }
+                    });
                     z.col(|ui| zelle(ui, RichText::new(&e.item.name)));
                     let art = e.entscheidung.art();
                     let t = RichText::new(format!("{}{}", art_text(art), if e.geaendert() { " *" } else { "" })).color(art_farbe(art, dunkel));
@@ -374,15 +409,18 @@ impl Ansicht {
                     }
                 });
             });
-        if let Some(z) = geklickt {
+        if let Some((i, haken)) = abgehakt {
+            self.bestaetige(&[i], haken, ordner);
+        } else if let Some(z) = geklickt {
             let tasten = ui.input(|i| i.modifiers);
             self.klick(z, &sicht, tasten);
         }
     }
     fn formular(&mut self, ui: &mut egui::Ui, ordner: &Path) {
-        let (mut uebernehmen, mut vorschlag, mut schliessen) = (false, false, false);
+        let (mut uebernehmen, mut vorschlag, mut schliessen, mut haken) = (false, false, false, false);
         let einzeln = self.auswahl.len() == 1;
-        let geaendert = self.auswahl.iter().any(|i| self.stand.eintraege[*i].geaendert());
+        let geaendert = self.auswahl.iter().any(|i| self.stand.eintraege[*i].bearbeitet());
+        let alle_bestaetigt = self.auswahl.iter().all(|i| self.stand.eintraege[*i].bestaetigt);
         let Some(f) = &mut self.formular else { return };
         ui.add_space(SCHMAL);
         ui.horizontal(|ui| {
@@ -396,7 +434,9 @@ impl Ansicht {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 schliessen = ui.button("Schließen").clicked();
                 vorschlag = geaendert && ui.button("Vorschlag wiederherstellen").clicked();
-                uebernehmen = ui.button(RichText::new("Übernehmen").strong()).clicked();
+                let k = ui.button(if alle_bestaetigt { "Bestätigung aufheben" } else { "Nur bestätigen" });
+                haken = k.on_hover_text("Lässt die Entscheidung in der Tabelle, wie sie ist, und setzt nur das Häkchen").clicked();
+                uebernehmen = ui.button(RichText::new("Übernehmen").strong()).on_hover_text("Speichert die Auswahl hier unten und bestätigt sie").clicked();
             });
         });
         ui.horizontal(|ui| {
@@ -541,6 +581,11 @@ impl Ansicht {
         fehlertext(ui, &self.fehler);
         if uebernehmen {
             self.uebernehmen(ordner);
+        } else if haken {
+            let welche: Vec<usize> = self.auswahl.iter().copied().collect();
+            self.bestaetige(&welche, !alle_bestaetigt, ordner);
+            self.auswahl.clear();
+            self.formular = None;
         } else if vorschlag {
             self.vorschlag(ordner);
         } else if schliessen {
