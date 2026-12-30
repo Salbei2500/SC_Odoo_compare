@@ -1,0 +1,1 @@
+# SC_Odoo_compare
