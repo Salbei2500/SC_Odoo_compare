@@ -25,6 +25,10 @@ pub struct Ergebnis<'a> {
     pub pruefen: Vec<PruefZeile>,
     /// Vorhanden, nur anders geschrieben
     pub erkannt: Vec<PruefZeile>,
+    /// Name, External ID und Kategorie umbenannter Produkte, fertig zum Import
+    pub korrekturen: Vec<Zeile>,
+    /// Alle Namensaenderungen: Blatt, External ID, bisheriger Name, neuer Name, Name im Spiel
+    pub umbenannt: Vec<[String; 5]>,
     /// Neue Zeilen fuer das Blatt "Ignore"
     pub ignore: Vec<[String; 3]>,
     /// Neue Zeilen fuer das Blatt "Kategorien"
@@ -124,6 +128,9 @@ impl<'a> Ergebnis<'a> {
         let mut gruppen: IndexMap<(String, &str), Gruppe> = IndexMap::new();
         let mut ergaenzt: IndexMap<usize, Vec<(&str, &Item)>> = IndexMap::new();
         let mut ignore = vec![];
+        let mut neue_namen: IndexMap<usize, &str> = IndexMap::new();
+        let mut umbenannt: Vec<[String; 5]> = vec![];
+        let mut wertnamen: Vec<(usize, &str, &str)> = vec![];
         for e in &a.eintraege {
             match &e.entscheidung {
                 Entscheidung::Produkt { name, variante, kategorie } => {
@@ -131,6 +138,16 @@ impl<'a> Ergebnis<'a> {
                     g.varianten.push((variante, &e.item));
                 }
                 Entscheidung::Variante { produkt, variante } => ergaenzt.entry(*produkt).or_default().push((variante, &e.item)),
+                Entscheidung::Umbenennen { produkt, wert_id, name, variante } => {
+                    let p = &liste.produkte[*produkt];
+                    if sauber(&p.name) != *name && neue_namen.insert(*produkt, name).is_none() {
+                        umbenannt.push([PRODUCTS.into(), p.id.clone(), sauber(&p.name), name.clone(), e.item.name.clone()]);
+                    }
+                    if let Some((alt, _)) = liste.varianten(p).iter().find(|w| w.1 == *wert_id && w.0 != *variante) {
+                        umbenannt.push([ATTRIBUTE.into(), wert_id.clone(), alt.clone(), variante.clone(), e.item.name.clone()]);
+                        wertnamen.push((*produkt, wert_id, variante));
+                    }
+                }
                 Entscheidung::Ignore { odoo, id } => ignore.push([e.item.name.clone(), odoo.clone(), id.clone()]),
                 Entscheidung::Offen => {}
             }
@@ -209,10 +226,19 @@ impl<'a> Ergebnis<'a> {
             let bisher = text(&p.zeile[13]);
             let alle: IndexSet<String> = re!(r"variantID\d+").find_iter(&bisher).map(|m| m.as_str().to_owned()).chain(neue_ids).collect();
             let mut z = p.zeile[..14].to_vec();
+            if let Some(n) = neue_namen.get(i) {
+                z[0] = s(*n);
+            }
             z[12] = s(name);
             z[13] = s(alle.into_iter().collect::<Vec<_>>().join(","));
             ergaenzungen.push(z);
         }
+        for (i, id, name) in wertnamen {
+            let p = &liste.produkte[i];
+            let block = bloecke.0.entry(liste.attribute[&p.attribut].id.clone()).or_insert_with(|| (p.attribut.clone(), IndexMap::new()));
+            block.1.insert(glatt(name), Wert { name: name.into(), id: id.into(), tag: None });
+        }
+        let korrekturen = neue_namen.iter().map(|(i, n)| vec![s(*n), s(&liste.produkte[*i].id), s(&liste.produkte[*i].kategorie)]).collect();
         // ---- Attribute und Varianten
         let mut attribute = vec![];
         let mut neue_werte = HashMap::new();
@@ -246,7 +272,7 @@ impl<'a> Ergebnis<'a> {
         let (pruefen, erkannt) = (offene(false), offene(true));
         let nummern = Nummern { produkte: produkt_ids.vergeben, attribute: attribut_ids.vergeben, werte: wert_ids.vergeben, kategorien: kategorie_zaehler.vergeben };
         Self {
-            nummern, liste, produkte, ergaenzungen, attribute, pruefen, erkannt, ignore, kategorie_zeilen, neue_werte, neue_kategorien, fehlende_varianten,
+            korrekturen, umbenannt, nummern, liste, produkte, ergaenzungen, attribute, pruefen, erkannt, ignore, kategorie_zeilen, neue_werte, neue_kategorien, fehlende_varianten,
             ignoriert: a.ignoriert, warnungen: a.warnungen.clone(), items: a.items, vorhanden: a.vorhanden, rohzahl: a.rohzahl, stand: a.stand.clone(),
         }
     }
@@ -282,6 +308,14 @@ impl<'a> Ergebnis<'a> {
             t("Items mit identischem Namen im Spiel zählen einmal."),
             (format!("Quelle: github.com/StarCitizenWiki/scunpacked-data{stand}"), None),
         ];
+        if !self.umbenannt.is_empty() {
+            h.extend([
+                t(""),
+                z("Geänderte Namen (Blatt Umbenennungen)", self.umbenannt.len()),
+                t("Trag die neuen Namen auch in deine Liste ein, sonst erscheinen die Items wieder unter Prüfen."),
+                t("In Odoo ändert sie der Import: Produkte über das Blatt Products Korrektur, Varianten über Attributes & Variants."),
+            ]);
+        }
         if !self.warnungen.is_empty() {
             h.extend([t(""), t(AUFFAELLIG)]);
             h.extend(self.warnungen.iter().map(|w| t(w)));
@@ -319,6 +353,15 @@ impl<'a> Ergebnis<'a> {
                 }
             }
         }
+        if !self.korrekturen.is_empty() {
+            let blatt = wb.add_worksheet().set_name("Products Korrektur")?;
+            kopfzeile(blatt, &self.liste.kopf(PRODUCTS)[..3], &BREIT[..3], &kopf)?;
+            for (i, z) in self.korrekturen.iter().enumerate() {
+                for (j, d) in z.iter().enumerate() {
+                    schreibe(blatt, i as u32 + 1, j as u16, d, &normal)?;
+                }
+            }
+        }
         let blatt = wb.add_worksheet().set_name(ATTRIBUTE)?;
         kopfzeile(blatt, &self.liste.kopf(ATTRIBUTE), &[45.0, 20.0, 22.0, 18.0, 13.0, 11.0, 40.0, 20.0, 25.0, 32.0], &kopf)?;
         for (i, z) in self.attribute.iter().enumerate() {
@@ -352,6 +395,15 @@ impl<'a> Ergebnis<'a> {
         for (i, (z, f)) in alt.chain(neu).enumerate() {
             for (j, t) in z.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
                 blatt.write_with_format(i as u32 + 1, j as u16, t.as_str(), f)?;
+            }
+        }
+        if !self.umbenannt.is_empty() {
+            let blatt = wb.add_worksheet().set_name("Umbenennungen")?;
+            kopfzeile(blatt, &["Blatt", "External ID", "Bisheriger Name", "Neuer Name", "Name im Spiel"].map(str::to_owned), &[24.0, 20.0, 50.0, 50.0, 55.0], &kopf)?;
+            for (i, z) in self.umbenannt.iter().enumerate() {
+                for (j, t) in z.iter().enumerate() {
+                    blatt.write_with_format(i as u32 + 1, j as u16, t, if j == 3 { &gelb } else { &normal })?;
+                }
             }
         }
         for (name, zeilen, spalte, n) in [("Prüfen", &self.pruefen, "Vermutlich vorhanden als", 5), ("Andere Schreibweise", &self.erkannt, "Bei dir vorhanden als", 4)] {

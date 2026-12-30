@@ -132,7 +132,20 @@ impl Soll {
         fuege_ein(&blatt(ATTRIBUTE), false);
         let mut kategorien = blatt(KATEGORIEN);
         if let Some(n) = neu {
+            for [blatt, id, alt, name, _] in &n.umbenannt {
+                if blatt == PRODUCTS {
+                    for p in produkte.iter_mut().filter(|p| p.id == *id && sauber(&p.name) == *alt) {
+                        p.name = name.clone();
+                        p.zeile[0] = Data::String(name.clone());
+                    }
+                }
+            }
             fuege_ein(&n.attribute, true);
+            for w in attribute.values_mut().flat_map(|a| &mut a.werte) {
+                if let Some(u) = n.umbenannt.iter().find(|u| u[0] == ATTRIBUTE && u[1] == w.id) {
+                    w.name = u[3].clone();
+                }
+            }
             for z in &n.ergaenzungen {
                 let p = produkt(z, false);
                 if let Some(alt) = produkte.iter_mut().find(|a| a.id == p.id && a.name == p.name) {

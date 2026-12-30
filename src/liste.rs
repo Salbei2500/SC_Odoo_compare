@@ -38,6 +38,8 @@ pub struct Attribut {
     pub id: String,
     /// (Wert, variantID)
     pub werte: Vec<(String, String)>,
+    /// Varianten, denen in der Liste die External ID fehlt
+    pub ohne_id: Vec<String>,
 }
 
 /// Zeile aus dem Blatt "Ignore": Name im Spiel, Name in Odoo, External ID. Die letzten beiden duerfen fehlen.
@@ -110,12 +112,14 @@ impl Liste {
             let name = feld(&z, 0);
             if !name.is_empty() {
                 aktuell = name.trim().into();
-                attribute.insert(aktuell.clone(), Attribut { id: feld(&z, 1), werte: vec![] });
+                attribute.insert(aktuell.clone(), Attribut { id: feld(&z, 1), ..Default::default() });
             }
             if !feld(&z, 7).is_empty() {
                 if let Some(a) = attribute.get_mut(&aktuell) {
                     a.werte.push((feld(&z, 6).trim().into(), feld(&z, 7)));
                 }
+            } else if let Some(a) = attribute.get_mut(&aktuell).filter(|_| !feld(&z, 6).is_empty()) {
+                a.ohne_id.push(feld(&z, 6).trim().into());
             }
         }
         let kategorien = zeilen(&blaetter[KATEGORIEN], 1).iter().map(|z| (feld(z, 1), feld(z, 2))).collect();

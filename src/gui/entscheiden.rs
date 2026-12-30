@@ -24,8 +24,11 @@ struct Formular {
     suche: String,
     odoo: String,
     id: String,
+    /// Name anpassen: Produkt in der Liste, Variante, neuer Produkt- und Variantenname
+    neu: Option<(usize, String, String, String)>,
 }
 struct Zahlen {
+    umbenannt: usize,
     produkte: usize,
     ergaenzt: usize,
     varianten: usize,
@@ -53,6 +56,7 @@ fn art_text(a: Art) -> &'static str {
     match a {
         Art::Produkt => "Neues Produkt",
         Art::Variante => "Variante",
+        Art::Umbenennen => "Name anpassen",
         Art::Ignore => "Ignore",
         Art::Offen => "Offen",
     }
@@ -61,6 +65,7 @@ fn art_farbe(a: Art, dunkel: bool) -> Color32 {
     let [hell, dkl] = match a {
         Art::Produkt => [[0, 105, 60], [110, 215, 150]],
         Art::Variante => [[0, 85, 165], [130, 185, 255]],
+        Art::Umbenennen => [[125, 50, 150], [215, 160, 240]],
         Art::Ignore => [[95, 95, 95], [175, 175, 175]],
         Art::Offen => [[165, 80, 0], [255, 185, 95]],
     };
@@ -74,7 +79,7 @@ impl Ansicht {
         let produktsuche = stand.liste.produkte.iter().map(|p| glatt(&format!("{} {} {}", p.name, p.kategorie, p.id))).collect();
         let kategorien = stand.kategorien();
         let mut a = Self {
-            stand, zahlen: Zahlen { produkte: 0, ergaenzt: 0, varianten: 0 }, suchtext, produktsuche, kategorien, herkunft: Herkunft::NeuesProdukt, filter: Filter::Alle,
+            stand, zahlen: Zahlen { umbenannt: 0, produkte: 0, ergaenzt: 0, varianten: 0 }, suchtext, produktsuche, kategorien, herkunft: Herkunft::NeuesProdukt, filter: Filter::Alle,
             suche: String::new(), auswahl: BTreeSet::new(), anker: None, formular: None, fehler: None, zuruecksetzen: false, veraendert: false,
         };
         a.zaehle();
@@ -82,13 +87,15 @@ impl Ansicht {
     }
     fn zaehle(&mut self) {
         let e = Ergebnis::baue(&self.stand);
-        self.zahlen = Zahlen { produkte: e.produkte.len(), ergaenzt: e.ergaenzungen.len(), varianten: e.fehlende_varianten };
+        self.zahlen = Zahlen { umbenannt: e.umbenannt.len(), produkte: e.produkte.len(), ergaenzt: e.ergaenzungen.len(), varianten: e.fehlende_varianten };
     }
     fn ziel(&self, i: usize) -> String {
         match &self.stand.eintraege[i].entscheidung {
             Entscheidung::Produkt { name, variante, .. } if variante.is_empty() => name.clone(),
             Entscheidung::Produkt { name, variante, .. } => format!("{name}  +  {variante}"),
             Entscheidung::Variante { produkt, variante } => format!("{}  +  {variante}", sauber(&self.stand.liste.produkte[*produkt].name)),
+            Entscheidung::Umbenennen { name, variante, .. } if variante.is_empty() => name.clone(),
+            Entscheidung::Umbenennen { name, variante, .. } => format!("{name}  +  {variante}"),
             Entscheidung::Ignore { odoo, id } => [odoo.as_str(), id].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(", "),
             Entscheidung::Offen => match &self.stand.eintraege[i].vermutlich {
                 Some((n, _)) => format!("vermutlich {n}"),
@@ -111,7 +118,7 @@ impl Ansicht {
     }
     /// Formular mit dem aktuellen Stand der Auswahl fuellen
     fn fuelle_formular(&mut self) {
-        let mut f = Formular { art: Art::Offen, name: String::new(), variante: String::new(), kategorie: String::new(), produkt: None, suche: String::new(), odoo: String::new(), id: String::new() };
+        let mut f = Formular { art: Art::Offen, name: String::new(), variante: String::new(), kategorie: String::new(), produkt: None, suche: String::new(), odoo: String::new(), id: String::new(), neu: None };
         let Some(&i) = self.auswahl.first() else {
             self.formular = None;
             return;
@@ -125,11 +132,15 @@ impl Ansicht {
             if let Entscheidung::Ignore { odoo, id } = e.als_ignore(&self.stand.liste) {
                 (f.odoo, f.id) = (odoo, id);
             }
+            let umbenennung = Some(e.entscheidung.clone()).filter(|e| e.art() == Art::Umbenennen).or_else(|| e.als_umbenennung(&self.stand.liste));
+            if let Some(Entscheidung::Umbenennen { produkt, wert_id, name, variante }) = umbenennung {
+                f.neu = Some((produkt, wert_id, name, variante));
+            }
             match &e.entscheidung {
                 Entscheidung::Produkt { name, variante, kategorie } => (f.name, f.variante, f.kategorie) = (name.clone(), variante.clone(), kategorie.clone()),
                 Entscheidung::Variante { produkt, variante } => (f.produkt, f.variante) = (Some(*produkt), variante.clone()),
                 Entscheidung::Ignore { odoo, id } => (f.odoo, f.id) = (odoo.clone(), id.clone()),
-                Entscheidung::Offen => {}
+                Entscheidung::Umbenennen { .. } | Entscheidung::Offen => {}
             }
         } else if let Entscheidung::Variante { produkt, .. } = &e.entscheidung {
             f.produkt = Some(*produkt);
@@ -158,6 +169,11 @@ impl Ansicht {
                     let variante = if einzeln { f.variante.clone() } else { e.variante_von(&self.stand.liste.produkte[produkt].name) };
                     Entscheidung::Variante { produkt, variante }
                 }
+                Art::Umbenennen => match (&f.neu, e.als_umbenennung(&self.stand.liste)) {
+                    (Some((produkt, wert_id, name, variante)), _) => Entscheidung::Umbenennen { produkt: *produkt, wert_id: wert_id.clone(), name: name.clone(), variante: variante.clone() },
+                    (None, Some(u)) => u,
+                    (None, None) => continue,
+                },
                 Art::Ignore if einzeln => Entscheidung::Ignore { odoo: f.odoo.clone(), id: f.id.clone() },
                 Art::Ignore => e.als_ignore(&self.stand.liste),
                 Art::Offen => Entscheidung::Offen,
@@ -171,6 +187,7 @@ impl Ansicht {
                 rest.insert(i);
             }
         }
+        self.stand.ziehe_namen_mit();
         self.abschluss(ordner);
         if !fehler.is_empty() {
             // Was nicht geklappt hat, bleibt markiert
@@ -224,8 +241,9 @@ impl Ansicht {
         let s = &self.stand;
         let ignoriert = if s.ignoriert > 0 { format!(", {} davon über dein Blatt „Ignore“", s.ignoriert) } else { String::new() };
         ui.label(format!("{} Spiel-Items verglichen, {} stehen schon in deiner Liste{ignoriert}.", s.items, s.vorhanden));
+        let umbenannt = if self.zahlen.umbenannt > 0 { format!(" Geänderte Namen: {}.", self.zahlen.umbenannt) } else { String::new() };
         ui.label(format!(
-            "In die Excel kommen {} neue Produkte, {} neue Varianten für {} vorhandene Produkte und {} neue Ignore-Einträge. {} Einträge sind offen.",
+            "In die Excel kommen {} neue Produkte, {} neue Varianten für {} vorhandene Produkte und {} neue Ignore-Einträge. Offen: {}.{umbenannt}",
             self.zahlen.produkte, self.zahlen.varianten, self.zahlen.ergaenzt, s.anzahl(Art::Ignore), s.anzahl(Art::Offen)
         ));
         if !s.warnungen.is_empty() {
@@ -269,7 +287,7 @@ impl Ansicht {
                 Filter::Art(a) => art_text(a),
             };
             egui::ComboBox::from_id_salt("filter").selected_text(text(self.filter)).width(160.0).show_ui(ui, |ui| {
-                for f in [Filter::Alle, Filter::Geaendert, Filter::Art(Art::Produkt), Filter::Art(Art::Variante), Filter::Art(Art::Ignore), Filter::Art(Art::Offen)] {
+                for f in [Filter::Alle, Filter::Geaendert, Filter::Art(Art::Produkt), Filter::Art(Art::Variante), Filter::Art(Art::Umbenennen), Filter::Art(Art::Ignore), Filter::Art(Art::Offen)] {
                     ui.selectable_value(&mut self.filter, f, text(f));
                 }
             });
@@ -379,8 +397,11 @@ impl Ansicht {
             });
         });
         ui.horizontal(|ui| {
-            for (a, t) in [(Art::Produkt, "Neues Produkt"), (Art::Variante, "Variante eines vorhandenen Produkts"), (Art::Ignore, "Auf die Ignore-Liste"), (Art::Offen, "Offen lassen")] {
-                ui.radio_value(&mut f.art, a, t);
+            let bekannt = self.auswahl.iter().all(|i| self.stand.eintraege[*i].vermutlich.is_some());
+            for (a, t) in [(Art::Produkt, "Neues Produkt"), (Art::Variante, "Variante eines vorhandenen Produkts"), (Art::Umbenennen, "Name anpassen"), (Art::Ignore, "Auf die Ignore-Liste"), (Art::Offen, "Offen lassen")] {
+                if a != Art::Umbenennen || bekannt {
+                    ui.radio_value(&mut f.art, a, t);
+                }
             }
         });
         if let Some(e) = self.auswahl.first().filter(|_| einzeln).map(|i| &self.stand.eintraege[*i]).filter(|e| !e.grund.is_empty()) {
@@ -390,7 +411,8 @@ impl Ansicht {
         ui.add_space(2.0);
         let zeile = |ui: &mut egui::Ui, name: &str, text: &mut String, hinweis: &str| {
             ui.label(name);
-            mit_einfuegen(ui.add(egui::TextEdit::singleline(text).hint_text(hinweis).desired_width(420.0)));
+            let hoehe = ui.spacing().interact_size.y;
+            mit_einfuegen(ui.add_sized([420.0, hoehe], egui::TextEdit::singleline(text).hint_text(hinweis)));
         };
         match f.art {
             Art::Produkt => {
@@ -462,6 +484,40 @@ impl Ansicht {
                     if let Some(i) = self.auswahl.first().filter(|_| einzeln) {
                         f.variante = self.stand.eintraege[*i].variante_von(&self.stand.liste.produkte[p].name);
                     }
+                }
+            }
+            Art::Umbenennen => {
+                if let (Some((p, wert_id, name, variante)), Some(&i)) = (&mut f.neu, self.auswahl.first()) {
+                    let produkt = &self.stand.liste.produkte[*p];
+                    let varianten = self.stand.liste.varianten(produkt);
+                    egui::Grid::new("umbenennen").num_columns(3).show(ui, |ui| {
+                        zeile(ui, "Produktname", name, "");
+                        ui.weak(format!("bisher {}", sauber(&produkt.name)));
+                        ui.end_row();
+                        if let Some((alt, _)) = varianten.iter().find(|v| v.1 == *wert_id) {
+                            zeile(ui, "Variante", variante, "");
+                            let mut gewaehlt = None;
+                            ui.horizontal(|ui| {
+                                ui.weak("bisher");
+                                egui::ComboBox::from_id_salt("bisher").selected_text(alt).width(200.0).height(220.0).show_ui(ui, |ui| {
+                                    for (v, id) in varianten {
+                                        if ui.selectable_label(id == wert_id, v).clicked() {
+                                            gewaehlt = Some((v.clone(), id.clone()));
+                                        }
+                                    }
+                                });
+                            });
+                            ui.end_row();
+                            if let Some((v, id)) = gewaehlt {
+                                if let Entscheidung::Umbenennen { name: n, variante: v, wert_id: w, .. } = self.stand.eintraege[i].umbenennung_fuer(*p, sauber(&produkt.name), v, id) {
+                                    (*name, *variante, *wert_id) = (n, v, w);
+                                }
+                            }
+                        }
+                    });
+                    ui.weak(if varianten.is_empty() { "Ändert den Namen des vorhandenen Eintrags, die External ID bleibt gleich." } else { "Die External IDs bleiben gleich. Ein neuer Produktname gilt für alle Varianten des Produkts." });
+                } else {
+                    ui.weak("Alle markierten Einträge bekommen den Namen aus dem Spiel. Die External IDs bleiben gleich.");
                 }
             }
             Art::Ignore => {

@@ -1,6 +1,6 @@
 [package]
 name = "sc-abgleich"
-version = "2.0.1"
+version = "2.1.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Vergleicht eine Odoo-Artikelliste mit den Star-Citizen-Spieldaten und schreibt die fehlenden Items als Excel"

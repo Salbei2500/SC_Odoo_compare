@@ -22,8 +22,11 @@ Zu jedem fehlenden oder unklaren Eintrag macht das Programm einen Vorschlag. Zei
 |---|---|
 | Neues Produkt | Zeile in Products, bei Varianten dazu ein neues Attribut in Attributes & Variants |
 | Variante eines vorhandenen Produkts | neuer Wert in Attributes & Variants (das Attribut wird erweitert oder angelegt) und Zeile in Products Ergänzung |
+| Name anpassen | das Item steht schon in der Liste, nur unter falschem Namen: neuer Name im Blatt Umbenennungen, dazu Importzeilen in Products Korrektur oder Attributes & Variants. Die External ID bleibt gleich |
 | Ignore-Liste | gelbe Zeile im Blatt Ignore, zum Kopieren in die eigene Liste |
 | Offen lassen | nur eine Erinnerung im Blatt Prüfen |
+
+„Name anpassen“ gibt es bei „Prüfen“ und „Andere Schreibweise“. Die neuen Namen gehören auch in die eigene Liste, sonst erscheinen die Items wieder.
 
 Mit Strg oder Umschalt lassen sich mehrere Einträge auf einmal entscheiden. Ein Stern markiert eigene Entscheidungen. Sie bleiben gespeichert und gelten auch beim nächsten Abgleich.
 

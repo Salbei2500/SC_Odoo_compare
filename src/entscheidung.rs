@@ -26,6 +26,8 @@ pub enum Entscheidung {
     Produkt { name: String, variante: String, kategorie: String },
     /// Variante eines vorhandenen Produkts (Index in liste.produkte): erweitert dessen Attribut oder legt es an
     Variante { produkt: usize, variante: String },
+    /// Das Item steht schon in der Liste, aber unter falschem Namen. wert_id: betroffene Variante, leer = nur das Produkt.
+    Umbenennen { produkt: usize, wert_id: String, name: String, variante: String },
     /// Kommt ins Blatt "Ignore"
     Ignore { odoo: String, id: String },
     /// Noch nicht entschieden, wird nicht ausgegeben
@@ -35,6 +37,7 @@ pub enum Entscheidung {
 pub enum Art {
     Produkt,
     Variante,
+    Umbenennen,
     Ignore,
     Offen,
 }
@@ -43,6 +46,7 @@ impl Entscheidung {
         match self {
             Self::Produkt { .. } => Art::Produkt,
             Self::Variante { .. } => Art::Variante,
+            Self::Umbenennen { .. } => Art::Umbenennen,
             Self::Ignore { .. } => Art::Ignore,
             Self::Offen => Art::Offen,
         }
@@ -78,6 +82,37 @@ impl Eintrag {
             None => Entscheidung::Ignore { odoo: String::new(), id: String::new() },
         }
     }
+    /// Vorschlag fuer den richtigen Namen des Eintrags, der in der Liste vermutlich gemeint ist
+    pub fn als_umbenennung(&self, liste: &Liste) -> Option<Entscheidung> {
+        let (vermutlich, i) = self.vermutlich.as_ref()?;
+        let p = &liste.produkte[*i];
+        let varianten = liste.varianten(p);
+        let ohne_livery = |t: &str| worte(t).into_iter().filter(|w| w != "livery").collect::<std::collections::BTreeSet<_>>();
+        let gemeint = ohne_livery(&vermutlich.replace(" + ", " "));
+        let treffer = varianten.iter().find(|(v, _)| ohne_livery(&format!("{} {v}", p.name)) == gemeint).or_else(|| varianten.iter().find(|(v, _)| v == "Default"));
+        let (alt, wert_id) = treffer.cloned().unwrap_or_default();
+        Some(self.umbenennung_fuer(*i, sauber(&p.name), alt, wert_id))
+    }
+    /// Welcher Teil des Spielnamens gehoert zum Produkt, welcher zu dieser Variante?
+    pub fn umbenennung_fuer(&self, produkt: usize, name: String, variante: String, wert_id: String) -> Entscheidung {
+        let livery = |w: &str| self.item.typ == "Paints" && !worte(&variante).contains("livery") && w.eq_ignore_ascii_case("Livery");
+        let spiel: Vec<&str> = self.item.name.split_whitespace().filter(|w| !livery(w)).collect();
+        let (n, p, v) = (worte(&spiel.join(" ")), worte(&name), worte(&variante));
+        let ohne = |weg: &crate::namen::Worte| spiel.iter().copied().filter(|w| !worte(w).is_subset(weg)).collect::<Vec<_>>().join(" ");
+        let (name, variante) = if wert_id.is_empty() {
+            (self.item.name.clone(), String::new())
+        } else if !v.is_empty() && v.is_subset(&n) && !ohne(&v).is_empty() {
+            (ohne(&v), variante)
+        } else if p.is_subset(&n) {
+            let rest = ohne(&p).replace(['"', '“', '”'], "");
+            (name, if rest.is_empty() { "Default".into() } else { rest })
+        } else if v.is_empty() {
+            (spiel.join(" "), variante)
+        } else {
+            (name, variante)
+        };
+        Entscheidung::Umbenennen { produkt, wert_id, name, variante }
+    }
     pub fn geaendert(&self) -> bool {
         self.vorschlag != self.entscheidung
     }
@@ -107,6 +142,7 @@ pub struct Arbeitsstand {
 enum Gespeichert {
     Produkt { name: String, variante: String, kategorie: String },
     Variante { id: String, produkt: String, variante: String },
+    Umbenennen { id: String, produkt: String, wert_id: String, name: String, variante: String },
     Ignore { odoo: String, id: String },
     Offen,
 }
@@ -147,12 +183,51 @@ impl Arbeitsstand {
     /// Setzt eine Entscheidung, wenn sie zur Liste passt
     pub fn setze(&mut self, eintrag: usize, e: Entscheidung) -> Result<()> {
         let e = self.pruefe(e)?;
+        if let Entscheidung::Umbenennen { produkt, wert_id, name, variante } = &e {
+            let kategorie = |i: usize| &self.liste.produkte[i].kategorie;
+            for (_, x) in self.eintraege.iter().enumerate().filter(|(i, _)| *i != eintrag) {
+                match &x.entscheidung {
+                    Entscheidung::Umbenennen { produkt: p, name: n, .. } if p == produkt && n != name => {
+                        bail!("Über „{}“ bekommt dasselbe Produkt schon den Namen „{n}“. Bitte bei beiden denselben Produktnamen nehmen", x.item.name)
+                    }
+                    Entscheidung::Umbenennen { produkt: p, name: n, .. } if p != produkt && kategorie(*p) == kategorie(*produkt) && glatt(n) == glatt(name) => {
+                        bail!("Den Namen „{name}“ bekommt über „{}“ schon ein anderes Produkt", x.item.name)
+                    }
+                    Entscheidung::Produkt { name: n, kategorie: k, .. } if k == kategorie(*produkt) && glatt(n) == glatt(name) => {
+                        bail!("„{name}“ ist über „{}“ schon als neues Produkt vorgesehen", x.item.name)
+                    }
+                    Entscheidung::Umbenennen { produkt: p, wert_id: w, variante: v, .. } if p == produkt && !w.is_empty() && (w == wert_id || glatt(v) == glatt(variante)) => {
+                        bail!("Dieselbe Variante wird schon über „{}“ umbenannt", x.item.name)
+                    }
+                    _ => {}
+                }
+            }
+        }
         let doppelt = self.eintraege.iter().enumerate().find(|(i, x)| *i != eintrag && gleiches_ziel(&x.entscheidung, &e));
         if let Some((_, x)) = doppelt {
             bail!("„{}“ ist schon für genau diese Variante vorgesehen", x.item.name);
         }
         self.eintraege[eintrag].entscheidung = e;
         Ok(())
+    }
+    /// Bekommt ein Produkt einen neuen Namen, sind damit oft weitere offene Eintraege desselben Produkts geklaert
+    pub fn ziehe_namen_mit(&mut self) {
+        let neu: Vec<(usize, String)> = self.eintraege.iter().filter_map(|e| match &e.entscheidung {
+            Entscheidung::Umbenennen { produkt, name, .. } => Some((*produkt, name.clone())),
+            _ => None,
+        }).collect();
+        for i in 0..self.eintraege.len() {
+            let e = &self.eintraege[i];
+            if e.entscheidung != Entscheidung::Offen || e.vermutlich.as_ref().is_none_or(|v| !neu.iter().any(|n| n.0 == v.1)) {
+                continue;
+            }
+            let Some(Entscheidung::Umbenennen { produkt, wert_id, name, variante }) = e.als_umbenennung(&self.liste) else { continue };
+            let p = &self.liste.produkte[produkt];
+            let gleich = sauber(&p.name) != name && self.liste.varianten(p).iter().any(|w| w.1 == wert_id && w.0 == variante);
+            if gleich && neu.contains(&(produkt, name.clone())) {
+                let _ = self.setze(i, Entscheidung::Umbenennen { produkt, wert_id, name, variante });
+            }
+        }
     }
     /// Alle Entscheidungen verwerfen, es gelten wieder die Vorschlaege
     pub fn setze_zurueck(&mut self) {
@@ -199,6 +274,38 @@ impl Arbeitsstand {
                 }
                 Entscheidung::Variante { produkt, variante }
             }
+            Entscheidung::Umbenennen { produkt, wert_id, name, variante } => {
+                let (name, variante) = (sauber(&name), sauber(&variante));
+                let p = self.liste.produkte.get(produkt).context("Das Produkt steht nicht mehr in der Liste")?;
+                let alt = sauber(&p.name);
+                if name.is_empty() {
+                    bail!("Der neue Produktname fehlt");
+                }
+                let varianten = self.liste.varianten(p);
+                let wert = varianten.iter().find(|w| w.1 == wert_id);
+                if !wert_id.is_empty() {
+                    let (alte, _) = wert.context("Die Variante steht nicht mehr in der Liste")?;
+                    if variante.is_empty() {
+                        bail!("Der neue Variantenname fehlt");
+                    }
+                    if *alte != variante && p.attribut == "Quality" {
+                        bail!("Die gemeinsamen Qualitätsstufen lassen sich hier nicht umbenennen");
+                    }
+                    if varianten.iter().any(|(v, id)| *id != wert_id && glatt(v) == glatt(&variante)) {
+                        bail!("„{alt}“ hat die Variante „{variante}“ schon");
+                    }
+                    if self.liste.attribute.get(&p.attribut).is_some_and(|a| a.ohne_id.iter().any(|v| glatt(v) == glatt(&variante))) {
+                        bail!("„{alt}“ hat die Variante „{variante}“ schon, in deiner Liste fehlt dort nur die External ID");
+                    }
+                }
+                if name == alt && wert.is_none_or(|w| w.0 == variante) {
+                    bail!("Der Name ist unverändert");
+                }
+                if self.liste.produkte.iter().enumerate().any(|(i, q)| i != produkt && q.kategorie == p.kategorie && glatt(&sauber(&q.name)) == glatt(&name)) {
+                    bail!("„{name}“ gibt es in {} schon", p.kategorie);
+                }
+                Entscheidung::Umbenennen { produkt, wert_id, name, variante }
+            }
             Entscheidung::Ignore { odoo, id } => Entscheidung::Ignore { odoo: sauber(&odoo), id: sauber(&id) },
             Entscheidung::Offen => Entscheidung::Offen,
         })
@@ -229,6 +336,10 @@ impl Arbeitsstand {
                     let passt = |p: &Produkt| p.id == id && sauber(&p.name) == produkt;
                     self.liste.produkte.iter().position(passt).map(|produkt| Entscheidung::Variante { produkt, variante })
                 }
+                Gespeichert::Umbenennen { id, produkt, wert_id, name, variante } => {
+                    let passt = |p: &Produkt| p.id == id && sauber(&p.name) == produkt;
+                    self.liste.produkte.iter().position(passt).map(|produkt| Entscheidung::Umbenennen { produkt, wert_id, name, variante })
+                }
                 Gespeichert::Ignore { odoo, id } => Some(Entscheidung::Ignore { odoo, id }),
                 Gespeichert::Offen => Some(Entscheidung::Offen),
             };
@@ -251,6 +362,10 @@ impl Arbeitsstand {
                     let p = &self.liste.produkte[produkt];
                     Gespeichert::Variante { id: p.id.clone(), produkt: sauber(&p.name), variante }
                 }
+                Entscheidung::Umbenennen { produkt, wert_id, name, variante } => {
+                    let p = &self.liste.produkte[produkt];
+                    Gespeichert::Umbenennen { id: p.id.clone(), produkt: sauber(&p.name), wert_id, name, variante }
+                }
                 Entscheidung::Ignore { odoo, id } => Gespeichert::Ignore { odoo, id },
                 Entscheidung::Offen => Gespeichert::Offen,
             };
@@ -272,6 +387,8 @@ fn gleiches_ziel(a: &Entscheidung, b: &Entscheidung) -> bool {
     match (a, b) {
         (Entscheidung::Produkt { name: n1, variante: v1, kategorie: k1 }, Entscheidung::Produkt { name: n2, variante: v2, kategorie: k2 }) => k1 == k2 && n1.eq_ignore_ascii_case(n2) && v(v1) == v(v2),
         (Entscheidung::Variante { produkt: p1, variante: v1 }, Entscheidung::Variante { produkt: p2, variante: v2 }) => p1 == p2 && v(v1) == v(v2),
+        (Entscheidung::Umbenennen { produkt: p1, variante: v1, wert_id, .. }, Entscheidung::Variante { produkt: p2, variante: v2 })
+        | (Entscheidung::Variante { produkt: p2, variante: v2 }, Entscheidung::Umbenennen { produkt: p1, variante: v1, wert_id, .. }) => !wert_id.is_empty() && p1 == p2 && v(v1) == v(v2),
         _ => false,
     }
 }
@@ -325,6 +442,39 @@ mod tests {
         assert_eq!(e.ignore, [["Nova Helmet Green".to_owned(), "Calva Helmet".into(), "productid000000".into()]]);
         s.setze(tan, Entscheidung::Offen).unwrap();
         assert_eq!(Ergebnis::baue(&s).pruefen.len(), 1);
+    }
+    #[test]
+    fn namen_anpassen() {
+        // Produkt falsch benannt, Variante falsch benannt, Tippfehler ohne Varianten
+        let l = liste(&[("Calva Helmet", HELM, &[]), ("Giocoso Helmet Azure", HELM, &["Azure", "Ivory"]), ("Invictus Helmet", HELM, &["Blue 2951"]), ("Quantanium Helmet", HELM, &[])]);
+        let i = ["Calva Helmet", "Giocoso Helmet Ivory", "Invictus Helmet Blue", "Quantainium Helmet"].map(|n| item(n, "Char_Armor_Helmet")).into();
+        let mut s = Arbeitsstand::neu(l, Abgleich::rechne(&liste(&[]), vec![], &[]), 4, String::new());
+        let i: Vec<Item> = i;
+        for (x, (v, p)) in i.into_iter().skip(1).zip([("Giocoso Helmet Azure Ivory", 1), ("Invictus Helmet Blue 2951", 2), ("Quantanium Helmet", 3)]) {
+            let (aufteilung, vermutlich) = ((x.name.clone(), String::new()), Some((v.to_owned(), p)));
+            s.eintraege.push(Eintrag { item: x, herkunft: Herkunft::Unsicher, kategorie: HELM.into(), aufteilung, vermutlich, grund: String::new(), vorschlag: Entscheidung::Offen, entscheidung: Entscheidung::Offen });
+        }
+        let u = |produkt, wert_id: &str, name: &str, variante: &str| Entscheidung::Umbenennen { produkt, wert_id: wert_id.into(), name: name.into(), variante: variante.into() };
+        let soll = [u(1, "variantID11", "Giocoso Helmet", "Ivory"), u(2, "variantID20", "Invictus Helmet", "Blue"), u(3, "", "Quantainium Helmet", "")];
+        for (i, soll) in soll.into_iter().enumerate() {
+            let e = s.eintraege[i].als_umbenennung(&s.liste).unwrap();
+            assert_eq!(e, soll);
+            s.setze(i, e).unwrap();
+        }
+        let e = Ergebnis::baue(&s);
+        let id = |z: &crate::liste::Zeile| (crate::liste::text(&z[0]), crate::liste::text(&z[1]));
+        assert_eq!(e.korrekturen.iter().map(id).collect::<Vec<_>>(), [("Giocoso Helmet".to_owned(), "productid000001".to_owned()), ("Quantainium Helmet".into(), "productid000003".into())]);
+        assert_eq!((e.attribute.len(), crate::liste::text(&e.attribute[0][6]), crate::liste::text(&e.attribute[0][7])), (1, "Blue".into(), "variantID20".into()));
+        assert_eq!((e.umbenannt.len(), e.pruefen.len(), e.produkte.len(), e.ergaenzungen.len()), (3, 0, 0, 0));
+        // unveraendert, schon vergeben, zweiter Name fuer dasselbe Produkt
+        for x in [u(3, "", "Quantanium Helmet", ""), u(3, "", "Calva Helmet", ""), u(1, "variantID11", "Giocoso", "Azure"), u(1, "variantID10", "Anderer Name", "Azure")] {
+            assert!(s.setze(2, x.clone()).is_err(), "{x:?}");
+        }
+        let ordner = std::env::temp_dir().join(format!("sc-abgleich-name-{}", std::process::id()));
+        s.speichere_entscheidungen(&ordner).unwrap();
+        s.setze_zurueck();
+        assert_eq!(s.lade_entscheidungen(&ordner), 3);
+        std::fs::remove_dir_all(ordner).unwrap();
     }
     #[test]
     fn ids_bleiben_gleich() {

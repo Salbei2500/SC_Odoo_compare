@@ -671,7 +671,7 @@ pub(crate) mod tests {
             l.produkte.push(Produkt { zeile: vec![Default::default(); 14], name: n.to_string(), id: format!("productid{i:06}"), kategorie: k.to_string(), attribut: if v.is_empty() { String::new() } else { n.to_string() } });
             if !v.is_empty() {
                 let werte = v.iter().enumerate().map(|(j, v)| (v.to_string(), format!("variantID{i}{j}"))).collect();
-                l.attribute.insert(n.to_string(), Attribut { id: format!("attributeID{i}"), werte });
+                l.attribute.insert(n.to_string(), Attribut { id: format!("attributeID{i}"), werte, ohne_id: vec![] });
             }
         }
         l
