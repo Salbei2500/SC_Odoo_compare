@@ -734,6 +734,18 @@ fn tagliste(t: &str) -> Vec<String> {
     t.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect()
 }
 
+/// Hoechste Nummer je Praefix in Odoo
+fn hoechste_ids(ist: &Ist) -> std::collections::BTreeMap<String, u64> {
+    let mut aus = std::collections::BTreeMap::new();
+    for e in [&ist.produkte, &ist.attribute, &ist.werte, &ist.kategorien].into_iter().flat_map(|t| t.nach_ext.keys()) {
+        let Some(m) = re!(r"^(productid|attributeID|variantID|katergorieid)(\d+)$").captures(e) else { continue };
+        let n: u64 = m[2].parse().unwrap_or(0);
+        let alt = aus.entry(m[1].to_owned()).or_insert(0);
+        *alt = n.max(*alt);
+    }
+    aus
+}
+
 pub fn vergleiche(mut soll: Soll, ist: &Ist, opt: Optionen) -> OdooErgebnis {
     soll.gleiche_ids(ist);
     let soll = &soll;
@@ -777,7 +789,7 @@ pub fn vergleiche(mut soll: Soll, ist: &Ist, opt: Optionen) -> OdooErgebnis {
     abweichungen.sort_by_key(|a| a.art);
     OdooErgebnis {
         abweichungen, kategorien, ecommerce, tags, attribute, produkte, korrektur_kopf, korrekturen, ergaenzung_kopf, ergaenzungen, koepfe: soll.koepfe.clone(), warnungen,
-        version: ist.version.clone(), sprache: ist.sprache.clone(), produkte_liste: soll.produkte.len(), produkte_odoo: ist.produkte.saetze.len(), mit_spielabgleich: soll.mit_spielabgleich, nummern: soll.nummern(),
+        version: ist.version.clone(), sprache: ist.sprache.clone(), produkte_liste: soll.produkte.len(), produkte_odoo: ist.produkte.saetze.len(), mit_spielabgleich: soll.mit_spielabgleich, nummern: Nummern { odoo: hoechste_ids(ist), ..soll.nummern() },
     }
 }
 

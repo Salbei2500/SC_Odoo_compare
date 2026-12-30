@@ -85,6 +85,9 @@ impl Ansicht {
         a.zaehle();
         a
     }
+    pub fn markiert(&self) -> &BTreeSet<usize> {
+        &self.auswahl
+    }
     fn zaehle(&mut self) {
         let e = Ergebnis::baue(&self.stand);
         self.zahlen = Zahlen { umbenannt: e.umbenannt.len(), produkte: e.produkte.len(), ergaenzt: e.ergaenzungen.len(), varianten: e.fehlende_varianten };

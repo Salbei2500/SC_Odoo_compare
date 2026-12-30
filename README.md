@@ -10,7 +10,7 @@ Vergleicht eine Odoo-Artikelliste (Excel) mit den ausgelesenen Star-Citizen-Spie
 4. Bei Bedarf entscheiden, was mit einzelnen Einträgen passiert (siehe unten).
 5. „Excel speichern …“.
 
-Die App liest das Sheet nur. Neue Items müssen dort nachgetragen werden, sonst erscheinen sie beim nächsten Abgleich wieder als fehlend.
+Neue Items müssen ins Sheet, sonst erscheinen sie beim nächsten Abgleich wieder als fehlend. Das geht von Hand oder automatisch über den Bereich „Google Sheet“.
 
 Alle Daten liegen unter `%LOCALAPPDATA%\sc-abgleich`. Die Spieldaten (`items.json` usw.) können jederzeit gelöscht werden. Behalten solltest du `entscheidungen.json` und `vergebene-ids.json`: Darin stehen deine Entscheidungen und die schon vergebenen External IDs.
 
@@ -29,6 +29,20 @@ Zu jedem fehlenden oder unklaren Eintrag macht das Programm einen Vorschlag. Zei
 „Name anpassen“ gibt es bei „Prüfen“ und „Andere Schreibweise“. Die neuen Namen gehören auch in die eigene Liste, sonst erscheinen die Items wieder.
 
 Mit Strg oder Umschalt lassen sich mehrere Einträge auf einmal entscheiden. Ein Stern markiert eigene Entscheidungen. Sie bleiben gespeichert und gelten auch beim nächsten Abgleich.
+
+## Ins Google Sheet schreiben
+
+Im Bereich „Google Sheet“ zeigt eine Vorschau jede Änderung, bevor sie geschrieben wird. Wählbar sind nur markierte Einträge, nur selbst entschiedene oder alle Vorschläge.
+
+Einmal einrichten:
+
+1. „Skript kopieren“. Im Sheet unter „Erweiterungen“ > „Apps Script“ einfügen und speichern.
+2. „Bereitstellen“ > „Neue Bereitstellung“ > „Web-App“, ausführen als „Ich“, Zugriff „Jeder“.
+3. Die Web-App-URL ins Programm einfügen und „Verbindung prüfen“.
+
+Das Skript nimmt nur Anfragen mit dem geheimen Schlüssel an, den das Programm erzeugt hat. Unter Windows liegt er in der Anmeldeinformationsverwaltung. Hat sich das Sheet seit dem Abgleich an einer betroffenen Stelle geändert, schreibt das Skript nichts. Einen alten Stand holt „Datei“ > „Versionsverlauf“ im Sheet zurück.
+
+Vor dem Schreiben prüft das Programm alle External IDs über alle Blätter: doppelte, fehlende, solche mit Leerzeichen oder Umbruch und Verweise auf Varianten, die es nicht gibt. „IDs automatisch anpassen“ vergibt freie Nummern und zieht die Verweise in Products mit um. Bei doppelten IDs wählt man, welcher Eintrag sie behält. Das sollte der sein, der in Odoo schon unter dieser ID steht.
 
 ## Abgleich mit Odoo
 
@@ -109,6 +123,9 @@ Alles Inhaltliche steht in `src/regeln.rs`: welche Item-Typen zählen, Kategorie
 | `src/entscheidung.rs` | Vorschläge und eigene Entscheidungen |
 | `src/nummern.rs` | vergebene External IDs merken |
 | `src/ausgabe.rs` | IDs vergeben, Excel schreiben |
+| `src/ids.rs` | External IDs prüfen und anpassen |
+| `src/plan.rs` | was ins Google Sheet geschrieben wird |
+| `src/sheet.rs`, `src/sheet.gs` | Schreiben ins Google Sheet, Skript dafür |
 | `src/odoo.rs` | Odoo lesen (JSON-2 ab Version 19, sonst JSON-RPC) |
 | `src/odoo_abgleich.rs` | Liste mit Odoo vergleichen, Excel mit den Abweichungen |
 | `src/schluessel.rs` | API-Schlüssel in Windows merken |

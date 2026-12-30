@@ -1,5 +1,6 @@
 //! Einmal vergebene External IDs merken. Sonst bekaeme ein Item nach einem Patch oder einer anderen Entscheidung
 //! eine neue ID, und ein zweiter Import wuerde in Odoo fremde Eintraege ueberschreiben.
+use crate::liste::max_id;
 use crate::namen::glatt;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,8 @@ pub struct Nummern {
     pub attribute: BTreeMap<String, String>,
     pub werte: BTreeMap<String, String>,
     pub kategorien: BTreeMap<String, String>,
+    /// Hoechste Nummer je Praefix, die in Odoo gesehen wurde: dort vergebene IDs sind auch fuer die Liste tabu
+    pub odoo: BTreeMap<String, u64>,
 }
 const DATEI: &str = "vergebene-ids.json";
 
@@ -31,6 +34,15 @@ impl Nummern {
         for (a, b) in [(&mut self.produkte, &neu.produkte), (&mut self.attribute, &neu.attribute), (&mut self.werte, &neu.werte), (&mut self.kategorien, &neu.kategorien)] {
             a.extend(b.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
+        for (k, v) in &neu.odoo {
+            let alt = self.odoo.entry(k.clone()).or_default();
+            *alt = (*alt).max(*v);
+        }
+    }
+    /// Hoechste Nummer, die mit diesem Praefix schon vergeben wurde
+    pub fn hoechste(&self, praefix: &str) -> u64 {
+        let alle = [&self.produkte, &self.attribute, &self.werte, &self.kategorien].into_iter().flat_map(BTreeMap::values);
+        max_id(alle.map(String::as_str).filter(|v| v.starts_with(praefix))).max(self.odoo.get(praefix).copied().unwrap_or(0))
     }
     /// Zu den schon gespeicherten dazulegen
     pub fn merke(&self, ordner: &Path) -> Result<()> {

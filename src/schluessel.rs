@@ -1,4 +1,4 @@
-//! API-Schluessel merken: unter Windows in der Anmeldeinformationsverwaltung, nie in einer Datei.
+//! API-Schluessel und den Schluessel fuers Google Sheet merken: unter Windows in der Anmeldeinformationsverwaltung, nie in einer Datei.
 #[cfg(windows)]
 mod speicher {
     fn eintrag(url: &str) -> Option<keyring::Entry> {

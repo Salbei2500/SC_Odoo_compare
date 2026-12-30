@@ -272,6 +272,9 @@ impl Arbeitsstand {
                 if hat_variante(&self.liste, p, &variante) {
                     bail!("„{}“ hat die Variante „{variante}“ schon. Ist es dasselbe Item, gehört es auf die Ignore-Liste", sauber(&p.name));
                 }
+                if self.liste.attribute.get(&p.attribut).is_some_and(|a| a.ohne_id.iter().any(|v| glatt(v) == glatt(&variante))) {
+                    bail!("„{}“ hat die Variante „{variante}“ schon, ihr fehlt in deiner Liste nur die External ID", sauber(&p.name));
+                }
                 Entscheidung::Variante { produkt, variante }
             }
             Entscheidung::Umbenennen { produkt, wert_id, name, variante } => {
@@ -306,7 +309,13 @@ impl Arbeitsstand {
                 }
                 Entscheidung::Umbenennen { produkt, wert_id, name, variante }
             }
-            Entscheidung::Ignore { odoo, id } => Entscheidung::Ignore { odoo: sauber(&odoo), id: sauber(&id) },
+            Entscheidung::Ignore { odoo, id } => {
+                let id = sauber(&id);
+                if !id.is_empty() && !self.liste.produkte.iter().any(|p| p.id.trim() == id) && !self.liste.attribute.values().any(|a| a.werte.iter().any(|w| w.1.trim() == id)) {
+                    bail!("Die External ID „{id}“ gibt es in deiner Liste nicht");
+                }
+                Entscheidung::Ignore { odoo: sauber(&odoo), id }
+            }
             Entscheidung::Offen => Entscheidung::Offen,
         })
     }

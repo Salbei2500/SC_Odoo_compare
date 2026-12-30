@@ -3,6 +3,7 @@
 mod gui {
     pub mod entscheiden;
     pub mod odoo;
+    pub mod sheet;
     use eframe::egui;
 
     pub const SCHMAL: f32 = 6.0;
@@ -28,7 +29,8 @@ mod gui {
 }
 
 use eframe::egui::{self, Color32, RichText};
-use gui::{entscheiden::Ansicht, fehlertext, mit_einfuegen, odoo::OdooAnsicht};
+use gui::{entscheiden::Ansicht, fehlertext, mit_einfuegen, odoo::OdooAnsicht, sheet::{Aktion, SheetAnsicht}};
+use sc_abgleich::nummern::Nummern;
 use sc_abgleich::odoo::Odoo;
 use sc_abgleich::odoo_abgleich::{self, Ist, OdooErgebnis, Soll};
 use sc_abgleich::{ausgabe::Ergebnis, daten, google, Herkunft};
@@ -49,10 +51,14 @@ enum Nachricht {
     Status(String),
     Fertig(Result<Box<Ansicht>, String>),
     Odoo(Result<Box<OdooErgebnis>, String>),
+    Verbunden(Result<String, String>),
+    /// geaenderte Zellen, neue Zeilen
+    Geschrieben(Result<(u64, u64, Box<Nummern>), String>),
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Bereich {
     Spiel,
+    Sheet,
     Odoo,
 }
 struct App {
@@ -69,6 +75,7 @@ struct App {
     gespeichert: Option<PathBuf>,
     bereich: Bereich,
     odoo: OdooAnsicht,
+    sheet: SheetAnsicht,
 }
 
 impl App {
@@ -82,7 +89,7 @@ impl App {
         let odoo = OdooAnsicht::neu(&ordner);
         let mut app = Self {
             aus_google: true, link: google::letzter_link(&ordner), datei: None, neu_laden: false, ordner, laeuft: None, status: String::new(), fehler: None,
-            ansicht: None, gespeichert: None, bereich: Bereich::Spiel, odoo,
+            ansicht: None, gespeichert: None, bereich: Bereich::Spiel, odoo, sheet: SheetAnsicht::neu(),
         };
         if let Some(p) = start {
             app.waehle(p);
@@ -104,6 +111,10 @@ impl App {
         self.odoo.ergebnis = None;
         self.gespeichert = None;
         self.fehler = None;
+    }
+    fn oeffne_sheet(&mut self) {
+        let tabelle = google::kennung(&self.link).ok().filter(|_| self.aus_google);
+        self.sheet.oeffne(self.ansicht.as_deref(), tabelle, &self.ordner);
     }
     fn herkunft(&mut self) -> Option<Herkunft> {
         if !self.aus_google {
@@ -162,7 +173,7 @@ impl App {
             Nachricht::Odoo(lauf().map(Box::new).map_err(|e| format!("{e:#}")))
         });
     }
-    fn empfange(&mut self) {
+    fn empfange(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.laeuft else { return };
         loop {
             match rx.try_recv() {
@@ -173,6 +184,31 @@ impl App {
                         Ok(a) => {
                             self.ansicht = Some(a);
                             self.neu_laden = false;
+                            self.oeffne_sheet();
+                        }
+                        Err(e) => self.fehler = Some(e),
+                    }
+                    return;
+                }
+                Ok(Nachricht::Verbunden(r)) => {
+                    self.laeuft = None;
+                    match r {
+                        Ok(name) => self.sheet.meldung = Some(format!("Die Verbindung zu „{name}“ steht.")),
+                        Err(e) => self.fehler = Some(e),
+                    }
+                    return;
+                }
+                Ok(Nachricht::Geschrieben(r)) => {
+                    self.laeuft = None;
+                    match r {
+                        Ok((zellen, zeilen, n)) => {
+                            let gemerkt = n.merke(&self.ordner);
+                            // Mit dem neuen Stand weiterarbeiten, der alte passt nicht mehr zum Sheet
+                            self.starte(ctx);
+                            self.sheet.meldung = Some(format!("Geschrieben: {zellen} geänderte Zellen, {zeilen} neue Zeilen. Die Liste wurde danach neu geladen und verglichen."));
+                            if let Err(e) = gemerkt {
+                                self.fehler = Some(format!("{e:#}"));
+                            }
                         }
                         Err(e) => self.fehler = Some(e),
                     }
@@ -281,9 +317,13 @@ impl App {
         });
         ui.separator();
         ui.horizontal(|ui| {
-            for (b, t) in [(Bereich::Spiel, "Fehlende Items"), (Bereich::Odoo, "Abgleich mit Odoo")] {
+            for (b, t) in [(Bereich::Spiel, "Fehlende Items"), (Bereich::Sheet, "Google Sheet"), (Bereich::Odoo, "Abgleich mit Odoo")] {
                 if ui.selectable_label(self.bereich == b, RichText::new(t).size(16.0)).clicked() && self.bereich != b {
                     self.bereich = b;
+                    if b == Bereich::Sheet {
+                        self.oeffne_sheet();
+                        self.sheet.meldung = None;
+                    }
                     self.gespeichert = None;
                     if frei {
                         self.fehler = None;
@@ -297,6 +337,7 @@ impl App {
                 self.spieldaten(ui, frei);
                 self.ansicht.is_some()
             }
+            Bereich::Sheet => false,
             Bereich::Odoo => {
                 let spiel_da = self.ansicht.is_some();
                 ui.add_enabled_ui(frei, |ui| self.odoo.eingabe(ui, spiel_da));
@@ -306,15 +347,22 @@ impl App {
         ui.horizontal(|ui| {
             let text = if self.bereich == Bereich::Spiel { "Abgleich starten" } else { "Mit Odoo vergleichen" };
             let knopf = egui::Button::new(RichText::new(text).strong());
-            if ui.add_enabled(frei && (self.aus_google || self.datei.is_some()), knopf).clicked() {
+            if self.bereich != Bereich::Sheet && ui.add_enabled(frei && (self.aus_google || self.datei.is_some()), knopf).clicked() {
                 let ctx = ui.ctx().clone();
                 match self.bereich {
                     Bereich::Spiel => self.starte(&ctx),
                     Bereich::Odoo => self.starte_odoo(&ctx),
+                    Bereich::Sheet => {}
                 }
             }
             if da && ui.button("Excel speichern …").clicked() {
                 self.speichere();
+            }
+            if da && self.bereich == Bereich::Spiel && self.aus_google && ui.button("Ins Google Sheet …").clicked() {
+                self.bereich = Bereich::Sheet;
+                self.oeffne_sheet();
+                self.sheet.meldung = None;
+                self.gespeichert = None;
             }
             if !frei {
                 ui.spinner();
@@ -345,6 +393,22 @@ impl App {
         if self.bereich == Bereich::Odoo {
             return self.odoo.zeige(ui, laeuft);
         }
+        if self.bereich == Bereich::Sheet {
+            let link = google::kennung(&self.link).ok().filter(|_| self.aus_google).map(|id| format!("https://docs.google.com/spreadsheets/d/{id}/edit"));
+            let ctx = ui.ctx().clone();
+            match self.sheet.zeige(ui, self.ansicht.as_deref(), link.as_deref(), !laeuft, &self.ordner) {
+                Some(Aktion::Probe(z)) => self.im_hintergrund(&ctx, move |melde| {
+                    melde("Prüfe die Verbindung …".into());
+                    Nachricht::Verbunden(z.probe().map_err(|e| format!("{e:#}")))
+                }),
+                Some(Aktion::Schreiben(z, p)) => self.im_hintergrund(&ctx, move |melde| {
+                    melde("Schreibe ins Google Sheet. Das kann ein paar Minuten dauern …".into());
+                    Nachricht::Geschrieben(z.schreibe(&p).map(|(a, b)| (a, b, Box::new(p.nummern))).map_err(|e| format!("{e:#}")))
+                }),
+                None => {}
+            }
+            return;
+        }
         match &mut self.ansicht {
             Some(a) => {
                 if a.zeige(ui, &self.ordner) {
@@ -363,7 +427,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        self.empfange();
+        self.empfange(&ui.ctx().clone());
         let (fallen, schwebt) = ui.input(|i| (i.raw.dropped_files.clone(), !i.raw.hovered_files.is_empty()));
         if self.laeuft.is_none() {
             if let Some(p) = fallen.first().map(|f| f.path().to_owned()) {

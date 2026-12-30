@@ -61,9 +61,8 @@ struct Zaehlwerk<'a> {
     vergeben: BTreeMap<String, String>,
 }
 impl<'a> Zaehlwerk<'a> {
-    fn neu(praefix: &'static str, breite: usize, belegt: HashSet<&'a str>, fest: &'a BTreeMap<String, String>) -> Self {
-        let eigene = fest.values().map(String::as_str).filter(|v| v.starts_with(praefix));
-        Self { praefix, breite, hoechste: max_id(belegt.iter().copied().chain(eigene)), belegt, fest, vergeben: BTreeMap::new() }
+    fn neu(praefix: &'static str, breite: usize, belegt: HashSet<&'a str>, fest: &'a BTreeMap<String, String>, nummern: &Nummern) -> Self {
+        Self { praefix, breite, hoechste: max_id(belegt.iter().copied()).max(nummern.hoechste(praefix)), belegt, fest, vergeben: BTreeMap::new() }
     }
     fn id(&mut self, schluessel: String) -> String {
         let id = self.fest.get(&schluessel).filter(|i| !self.belegt.contains(i.as_str())).cloned().unwrap_or_else(|| {
@@ -124,6 +123,10 @@ fn tags(x: &Item) -> Option<String> {
 
 impl<'a> Ergebnis<'a> {
     pub fn baue(a: &'a Arbeitsstand) -> Self {
+        Self::baue_mit(a, &a.nummern, |_| true)
+    }
+    /// Nur bestimmte Eintraege (Index in a.eintraege)
+    pub fn baue_mit(a: &'a Arbeitsstand, nummern: &Nummern, nur: impl Fn(usize) -> bool) -> Self {
         let liste = &a.liste;
         let mut gruppen: IndexMap<(String, &str), Gruppe> = IndexMap::new();
         let mut ergaenzt: IndexMap<usize, Vec<(&str, &Item)>> = IndexMap::new();
@@ -131,7 +134,7 @@ impl<'a> Ergebnis<'a> {
         let mut neue_namen: IndexMap<usize, &str> = IndexMap::new();
         let mut umbenannt: Vec<[String; 5]> = vec![];
         let mut wertnamen: Vec<(usize, &str, &str)> = vec![];
-        for e in &a.eintraege {
+        for (_, e) in a.eintraege.iter().enumerate().filter(|(i, _)| nur(*i)) {
             match &e.entscheidung {
                 Entscheidung::Produkt { name, variante, kategorie } => {
                     let g = gruppen.entry((glatt(name), kategorie)).or_insert_with(|| Gruppe { name, kategorie, varianten: vec![] });
@@ -154,10 +157,10 @@ impl<'a> Ergebnis<'a> {
         }
         let mut neue: Vec<Gruppe> = gruppen.into_values().collect();
         let kategorie_ids: Vec<String> = liste.blaetter.get(KATEGORIEN).map(|r| zeilen(r, 1)).unwrap_or_default().iter().map(|z| text(&z[0])).collect();
-        let mut produkt_ids = Zaehlwerk::neu("productid", 6, liste.produkte.iter().map(|p| p.id.as_str()).collect(), &a.nummern.produkte);
-        let mut attribut_ids = Zaehlwerk::neu("attributeID", 7, liste.attribute.values().map(|a| a.id.as_str()).collect(), &a.nummern.attribute);
-        let mut wert_ids = Zaehlwerk::neu("variantID", 7, liste.attribute.values().flat_map(|a| a.werte.iter().map(|w| w.1.as_str())).collect(), &a.nummern.werte);
-        let mut kategorie_zaehler = Zaehlwerk::neu("katergorieid", 5, kategorie_ids.iter().map(String::as_str).collect(), &a.nummern.kategorien);
+        let mut produkt_ids = Zaehlwerk::neu("productid", 6, liste.produkte.iter().map(|p| p.id.as_str()).collect(), &nummern.produkte, nummern);
+        let mut attribut_ids = Zaehlwerk::neu("attributeID", 7, liste.attribute.values().map(|a| a.id.as_str()).collect(), &nummern.attribute, nummern);
+        let mut wert_ids = Zaehlwerk::neu("variantID", 7, liste.attribute.values().flat_map(|a| a.werte.iter().map(|w| w.1.as_str())).collect(), &nummern.werte, nummern);
+        let mut kategorie_zaehler = Zaehlwerk::neu("katergorieid", 5, kategorie_ids.iter().map(String::as_str).collect(), &nummern.kategorien, nummern);
         let mut published: HashMap<&str, Zaehler<String>> = HashMap::new();
         for p in &liste.produkte {
             let wert = text(&p.zeile[9]);
@@ -270,7 +273,7 @@ impl<'a> Ergebnis<'a> {
             z
         };
         let (pruefen, erkannt) = (offene(false), offene(true));
-        let nummern = Nummern { produkte: produkt_ids.vergeben, attribute: attribut_ids.vergeben, werte: wert_ids.vergeben, kategorien: kategorie_zaehler.vergeben };
+        let nummern = Nummern { produkte: produkt_ids.vergeben, attribute: attribut_ids.vergeben, werte: wert_ids.vergeben, kategorien: kategorie_zaehler.vergeben, odoo: BTreeMap::new() };
         Self {
             korrekturen, umbenannt, nummern, liste, produkte, ergaenzungen, attribute, pruefen, erkannt, ignore, kategorie_zeilen, neue_werte, neue_kategorien, fehlende_varianten,
             ignoriert: a.ignoriert, warnungen: a.warnungen.clone(), items: a.items, vorhanden: a.vorhanden, rohzahl: a.rohzahl, stand: a.stand.clone(),

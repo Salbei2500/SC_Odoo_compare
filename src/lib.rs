@@ -4,13 +4,16 @@ pub mod ausgabe;
 pub mod daten;
 pub mod entscheidung;
 pub mod google;
+pub mod ids;
 pub mod liste;
 pub mod namen;
 pub mod nummern;
 pub mod odoo;
 pub mod odoo_abgleich;
+pub mod plan;
 pub mod regeln;
 pub mod schluessel;
+pub mod sheet;
 
 use std::path::{Path, PathBuf};
 

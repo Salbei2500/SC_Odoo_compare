@@ -89,6 +89,9 @@ impl Liste {
         for n in wb.sheet_names() {
             blaetter.insert(n.clone(), wb.worksheet_range(&n).with_context(|| format!("Blatt „{n}“ ist nicht lesbar"))?);
         }
+        Self::aus_blaettern(blaetter)
+    }
+    pub fn aus_blaettern(blaetter: HashMap<String, Range<Data>>) -> Result<Self> {
         for n in [PRODUCTS, ATTRIBUTE, KATEGORIEN] {
             if !blaetter.contains_key(n) {
                 bail!("Das Blatt „{n}“ fehlt. Bitte die ganze Mappe exportieren (Datei → Herunterladen → Microsoft Excel).");
