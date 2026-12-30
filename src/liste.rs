@@ -127,6 +127,52 @@ impl Liste {
     }
 }
 
+impl Liste {
+    /// Kopfzeile eines Blatts, wie sie in der Liste steht
+    pub fn kopf(&self, blatt: &str) -> Vec<String> {
+        let Some(r) = self.blaetter.get(blatt) else { return vec![] };
+        let mut k: Vec<String> = (0..=r.end().map_or(0, |e| e.1)).map(|j| r.get_value((0, j)).map(text).unwrap_or_default()).collect();
+        while k.last().is_some_and(String::is_empty) {
+            k.pop();
+        }
+        k
+    }
+    /// Dinge, an denen ein Import in Odoo scheitert
+    pub fn auffaelligkeiten(&self) -> Vec<String> {
+        let mut w = vec![];
+        let mut namen: IndexMap<&str, Vec<&str>> = IndexMap::new();
+        for p in &self.produkte {
+            namen.entry(&p.id).or_default().push(&p.name);
+        }
+        let doppelt = namen.into_iter().filter(|(id, n)| !id.is_empty() && n.len() > 1);
+        w.extend(doppelt.map(|(id, n)| format!("Doppelte External ID {id} in Products: {}.", n.join(", "))));
+        let mit = |f: &dyn Fn(&Produkt) -> bool| self.produkte.iter().filter(|p| f(p)).map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+        let ohne = mit(&|p| !p.attribut.is_empty() && !self.attribute.contains_key(&p.attribut));
+        if !ohne.is_empty() {
+            w.push(format!("Das Attribut in Spalte M fehlt im Blatt Attributes & Variants bei: {ohne}."));
+        }
+        let umbruch = mit(&|p| text(&p.zeile[13]).contains(['\n', '\r']));
+        if !umbruch.is_empty() {
+            w.push(format!("Zeilenumbruch in den Varianten-IDs (Spalte N), der Odoo-Import scheitert daran bei: {umbruch}."));
+        }
+        let mut attribut = String::new();
+        let mut ohne_id = vec![];
+        for z in self.blaetter.get(ATTRIBUTE).map(|r| zeilen(r, 1)).unwrap_or_default() {
+            let feld = |i: usize| z.get(i).map(text).unwrap_or_default();
+            if !feld(0).is_empty() {
+                attribut = feld(0).trim().to_owned();
+            }
+            if !feld(6).is_empty() && feld(7).trim().is_empty() {
+                ohne_id.push(format!("{attribut} / {}", feld(6)));
+            }
+        }
+        if !ohne_id.is_empty() {
+            w.push(format!("Variante ohne External ID im Blatt Attributes & Variants: {}.", ohne_id.join(", ")));
+        }
+        w
+    }
+}
+
 /// Hoechste Nummer am Ende der IDs, z. B. productid002680 -> 2680
 pub fn max_id<'a>(ids: impl Iterator<Item = &'a str>) -> u64 {
     let r = Regex::new(r"\d+$").unwrap();

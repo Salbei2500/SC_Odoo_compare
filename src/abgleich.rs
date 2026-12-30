@@ -26,7 +26,10 @@ pub struct Fund {
     pub kategorie: String,
 }
 pub struct Unsicher {
-    pub name: String,
+    pub item: Item,
+    pub kategorie: String,
+    /// Produkt und Variante, falls es doch ein eigenes Item ist
+    pub aufteilung: (String, Option<String>),
     pub vermutlich: String,
     /// Index in liste.produkte
     pub produkt: usize,
@@ -130,7 +133,7 @@ impl Abgleich {
         };
         let gefunden: Vec<Option<usize>> = items.iter().map(finde).collect();
         // ---- Blatt "Ignore": vom Benutzer bestaetigte Zuordnungen, Name im Spiel -> Produkt der Liste
-        let mut warnungen = doppelte_ids(liste);
+        let mut warnungen = liste.auffaelligkeiten();
         let mut bestaetigt: HashMap<Worte, Option<usize>> = HashMap::new();
         let mut belegt: HashSet<Worte> = HashSet::new();
         for z in &liste.ignoriert {
@@ -260,6 +263,7 @@ impl Abgleich {
         for (i, (n, _)) in offen.iter().enumerate() {
             gleichwertige.entry(gleichwertig(n)).or_default().push(i);
         }
+        let basis = basisnamen(&items, liste, schiffe);
         let mut erkannt = vec![];
         let mut rest = vec![];
         let mut ignoriert = 0;
@@ -276,7 +280,7 @@ impl Abgleich {
             match gleichwertige.get(&gleichwertig(&item.name)).and_then(|v| v.iter().copied().find(frei)) {
                 Some(i) => {
                     vergeben[i] = true;
-                    erkannt.push(Unsicher { name: item.name, vermutlich: offen[i].0.clone(), produkt: offen[i].1, grund: "Andere Schreibweise" });
+                    erkannt.push(Unsicher { aufteilung: trenne(&item, &basis), item, kategorie, vermutlich: offen[i].0.clone(), produkt: offen[i].1, grund: "Andere Schreibweise" });
                 }
                 None => rest.push((item, kategorie)),
             }
@@ -296,7 +300,7 @@ impl Abgleich {
             match t {
                 Some(i) => {
                     vergeben[i] = true;
-                    unsicher.push(Unsicher { name: item.name, vermutlich: offen[i].0.clone(), produkt: offen[i].1, grund });
+                    unsicher.push(Unsicher { aufteilung: trenne(&item, &basis), item, kategorie, vermutlich: offen[i].0.clone(), produkt: offen[i].1, grund });
                 }
                 None => neu.push(Fund { item, kategorie }),
             }
@@ -304,18 +308,9 @@ impl Abgleich {
         // Ein Listeneintrag kann nur fuer ein Item im Spiel stehen: "Odyssey II Helmet Tan" gehoert zum
         // "Odyssey II Racing Helmet Tan" und erklaert deshalb nicht auch noch den "Odyssey Helmet Tan".
         let offen: Vec<_> = offen.into_iter().zip(vergeben).filter(|(_, v)| !v).map(|(o, _)| o).collect();
-        let (neue, ergaenzungen) = gruppiere(liste, neu, &items, &wurzel_produkt, schiffe, &offen, &mut unsicher);
+        let (neue, ergaenzungen) = gruppiere(liste, neu, &basis, &wurzel_produkt, &offen, &mut unsicher);
         Self { neue, ergaenzungen, unsicher, erkannt, ignoriert, warnungen, items: anzahl, vorhanden }
     }
-}
-
-fn doppelte_ids(liste: &Liste) -> Vec<String> {
-    let mut namen: IndexMap<&str, Vec<&str>> = IndexMap::new();
-    for p in &liste.produkte {
-        namen.entry(&p.id).or_default().push(&p.name);
-    }
-    let doppelt = namen.into_iter().filter(|(id, n)| !id.is_empty() && n.len() > 1);
-    doppelt.map(|(id, n)| format!("Doppelte External ID {id} in Products: {}.", n.join(", "))).collect()
 }
 
 pub fn kategorienamen(liste: &Liste) -> HashSet<String> {
@@ -552,8 +547,7 @@ fn fast_gleich<'a>(x: &Item, produkt: &str, ober: &str, offen: &'a [Offen], list
 
 type Ergaenzungen = IndexMap<usize, Vec<(String, Item)>>;
 
-fn gruppiere(liste: &Liste, neu: Vec<Fund>, items: &[Item], wurzel_produkt: &WurzelProdukt, schiffe: &[Schiff], offen: &[(String, usize)], unsicher: &mut Vec<Unsicher>) -> (Vec<Gruppe>, Ergaenzungen) {
-    let basis = basisnamen(items, liste, schiffe);
+fn gruppiere(liste: &Liste, neu: Vec<Fund>, basis: &HashMap<String, String>, wurzel_produkt: &WurzelProdukt, offen: &[(String, usize)], unsicher: &mut Vec<Unsicher>) -> (Vec<Gruppe>, Ergaenzungen) {
     let skins = || liste.produkte.iter().enumerate().filter(|(_, p)| p.kategorie == "Ships / Skin");
     let mut nach_name: HashMap<Worte, Vec<usize>> = HashMap::new();
     let mut nach_locker: HashMap<(String, Worte), usize> = HashMap::new();
@@ -569,11 +563,11 @@ fn gruppiere(liste: &Liste, neu: Vec<Fund>, items: &[Item], wurzel_produkt: &Wur
     let mut erg = Ergaenzungen::new();
     for f in neu {
         let x = &f.item;
-        let (mut prod, mut var) = trenne(x, &basis);
+        let (mut prod, mut var) = trenne(x, basis);
         let o = ober(&f.kategorie).to_owned();
         let skin = x.typ == "Paints";
         if let Some(o) = fast_gleich(x, &prod, &o, &offen, liste) {
-            unsicher.push(Unsicher { name: x.name.clone(), vermutlich: o.name.clone(), produkt: o.produkt, grund: "Nur ein Wort Unterschied zu einem Eintrag, den es so im Spiel nicht gibt" });
+            unsicher.push(Unsicher { aufteilung: (prod, var), item: f.item, kategorie: f.kategorie, vermutlich: o.name.clone(), produkt: o.produkt, grund: "Nur ein Wort Unterschied zu einem Eintrag, den es so im Spiel nicht gibt" });
             continue;
         }
         if let Some((p, v)) = zitat(&x.name).filter(|(p, _)| beiname(&x.typ) && nach_name.contains_key(&worte(p))) {
@@ -599,7 +593,7 @@ fn gruppiere(liste: &Liste, neu: Vec<Fund>, items: &[Item], wurzel_produkt: &Wur
             if gleich.iter().any(|&i| liste.produkte[i].oberkategorie() == o) {
                 var = Some("Default".into());
             } else if let Some(&i) = gleich.iter().find(|&&i| !liste.produkte[i].kategorie.starts_with("Ship Components")) {
-                unsicher.push(Unsicher { name: x.name.clone(), vermutlich: liste.produkte[i].name.clone(), produkt: i, grund: "Produkt mit diesem Namen gibt es bei dir in einer anderen Kategorie" });
+                unsicher.push(Unsicher { aufteilung: (prod, var), item: f.item, kategorie: f.kategorie, vermutlich: liste.produkte[i].name.clone(), produkt: i, grund: "Produkt mit diesem Namen gibt es bei dir in einer anderen Kategorie" });
                 continue;
             }
         }
@@ -638,7 +632,7 @@ fn gruppiere(liste: &Liste, neu: Vec<Fund>, items: &[Item], wurzel_produkt: &Wur
             let w = worte(&v);
             let schon_da = |a: &str| if w.is_empty() { a.eq_ignore_ascii_case(&v) } else { worte(a) == w };
             if liste.varianten(p).iter().any(|(a, _)| schon_da(a)) {
-                unsicher.push(Unsicher { name: x.name.clone(), vermutlich: format!("{} + {v}", p.name), produkt: i, grund: "Variante mit diesem Namen gibt es bei dir schon" });
+                unsicher.push(Unsicher { aufteilung: (prod, Some(v.clone())), item: f.item, kategorie: f.kategorie, vermutlich: format!("{} + {v}", p.name), produkt: i, grund: "Variante mit diesem Namen gibt es bei dir schon" });
             } else {
                 erg.entry(i).or_default().push((v, f.item));
             }
@@ -668,13 +662,13 @@ fn gruppiere(liste: &Liste, neu: Vec<Fund>, items: &[Item], wurzel_produkt: &Wur
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::liste::Attribut;
-    fn liste(produkte: &[(&str, &str, &[&str])]) -> Liste {
+    pub(crate) fn liste(produkte: &[(&str, &str, &[&str])]) -> Liste {
         let mut l = Liste { ignoriert: vec![], blaetter: HashMap::new(), produkte: vec![], attribute: IndexMap::new(), kategorien: vec![] };
         for (i, (n, k, v)) in produkte.iter().enumerate() {
-            l.produkte.push(Produkt { zeile: vec![Default::default(); 14], name: n.to_string(), id: format!("productid{i:06}"), kategorie: k.to_string(), attribut: n.to_string() });
+            l.produkte.push(Produkt { zeile: vec![Default::default(); 14], name: n.to_string(), id: format!("productid{i:06}"), kategorie: k.to_string(), attribut: if v.is_empty() { String::new() } else { n.to_string() } });
             if !v.is_empty() {
                 let werte = v.iter().enumerate().map(|(j, v)| (v.to_string(), format!("variantID{i}{j}"))).collect();
                 l.attribute.insert(n.to_string(), Attribut { id: format!("attributeID{i}"), werte });
@@ -682,7 +676,7 @@ mod tests {
         }
         l
     }
-    fn item(name: &str, typ: &str) -> Item {
+    pub(crate) fn item(name: &str, typ: &str) -> Item {
         Item { name: name.into(), worte: worte(name), typ: typ.into(), subtyp: "Helmet".into(), klasse: name.to_lowercase().replace(' ', "_"), groesse: None, beschreibung: String::new() }
     }
     fn helm(produkte: &[(&str, &str, &[&str])], items: &[&str]) -> Abgleich {

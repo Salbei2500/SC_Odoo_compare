@@ -1,15 +1,32 @@
 #![windows_subsystem = "windows"]
 
-use calamine::Data;
-use eframe::egui::{self, Align, Color32, Layout, RichText};
-use egui_extras::{Column, TableBuilder};
-use sc_abgleich::{ausgabe::Ergebnis, daten, google, liste::text, namen::glatt, Herkunft};
+mod gui {
+    pub mod entscheiden;
+    pub mod odoo;
+    use eframe::egui;
+
+    pub const SCHMAL: f32 = 6.0;
+    pub fn fehlertext(ui: &mut egui::Ui, f: &Option<String>) {
+        if let Some(f) = f {
+            ui.colored_label(ui.visuals().error_fg_color, f);
+        }
+    }
+    pub fn suchworte(t: &str) -> Vec<String> {
+        sc_abgleich::namen::glatt(t).split_whitespace().map(str::to_owned).collect()
+    }
+}
+
+use eframe::egui::{self, Color32, RichText};
+use gui::{entscheiden::Ansicht, fehlertext, odoo::OdooAnsicht};
+use sc_abgleich::odoo::Odoo;
+use sc_abgleich::odoo_abgleich::{self, Ist, OdooErgebnis, Soll};
+use sc_abgleich::{ausgabe::Ergebnis, daten, google, Herkunft};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
 fn main() -> eframe::Result {
     let optionen = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1120.0, 760.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true),
         ..Default::default()
     };
     // Die Liste darf auch auf das Programmsymbol gezogen werden
@@ -20,27 +37,12 @@ fn main() -> eframe::Result {
 enum Nachricht {
     Status(String),
     Fertig(Result<Box<Ansicht>, String>),
+    Odoo(Result<Box<OdooErgebnis>, String>),
 }
 #[derive(Clone, Copy, PartialEq)]
-enum Reiter {
-    Neu,
-    Varianten,
-    Pruefen,
-    Erkannt,
-}
-/// Ergebnis samt vorbereiteter Tabellenzeilen
-struct Ansicht {
-    ergebnis: Ergebnis,
-    tabellen: [Vec<Tabellenzeile>; 4],
-}
-struct Tabellenzeile {
-    spalten: Vec<String>,
-    suche: String,
-}
-impl Tabellenzeile {
-    fn neu(spalten: Vec<String>) -> Self {
-        Self { suche: glatt(&spalten.join(" ")), spalten }
-    }
+enum Bereich {
+    Spiel,
+    Odoo,
 }
 struct App {
     /// true: Google Sheet, false: Excel-Datei
@@ -54,30 +56,8 @@ struct App {
     fehler: Option<String>,
     ansicht: Option<Box<Ansicht>>,
     gespeichert: Option<PathBuf>,
-    reiter: Reiter,
-    filter: String,
-}
-
-impl Ansicht {
-    fn neu(e: Ergebnis) -> Self {
-        let varianten = |z: &[Data], trenner: &str| -> (usize, String) {
-            let v: Vec<_> = text(&z[13]).split(',').filter_map(|id| e.neue_werte.get(id).cloned()).collect();
-            (v.len(), v.join(trenner))
-        };
-        let neu = e.produkte.iter().map(|z| {
-            let (_, v) = varianten(z, ", ");
-            let v = if text(&z[12]) == "Quality" { "Qualitätsstufen wie bisher".into() } else { v };
-            Tabellenzeile::neu(vec![text(&z[0]), text(&z[2]), text(&z[1]), v])
-        });
-        let ergaenzt = e.ergaenzungen.iter().map(|z| {
-            let (_, v) = varianten(z, ", ");
-            Tabellenzeile::neu(vec![text(&z[0]).replace("\\n", ""), text(&z[2]), text(&z[1]), v])
-        });
-        let pruefen = e.pruefen.iter().map(|z| Tabellenzeile::neu(vec![z[0].clone(), z[1].clone(), z[2].clone(), z[4].clone()]));
-        let erkannt = e.erkannt.iter().map(|z| Tabellenzeile::neu(vec![z[0].clone(), z[1].clone(), z[2].clone(), z[3].clone()]));
-        let tabellen = [neu.collect(), ergaenzt.collect(), pruefen.collect(), erkannt.collect()];
-        Self { ergebnis: e, tabellen }
-    }
+    bereich: Bereich,
+    odoo: OdooAnsicht,
 }
 
 impl App {
@@ -88,9 +68,10 @@ impl App {
             s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(if s.visuals.dark_mode { 215 } else { 40 });
         });
         let ordner = daten::standardordner();
+        let odoo = OdooAnsicht::neu(&ordner);
         let mut app = Self {
             aus_google: true, link: google::letzter_link(&ordner), datei: None, neu_laden: false, ordner, laeuft: None, status: String::new(), fehler: None,
-            ansicht: None, gespeichert: None, reiter: Reiter::Neu, filter: String::new(),
+            ansicht: None, gespeichert: None, bereich: Bereich::Spiel, odoo,
         };
         if let Some(p) = start {
             app.waehle(p);
@@ -109,34 +90,65 @@ impl App {
     /// Andere Liste gewaehlt: das alte Ergebnis gilt nicht mehr
     fn verwerfe(&mut self) {
         self.ansicht = None;
+        self.odoo.ergebnis = None;
         self.gespeichert = None;
         self.fehler = None;
     }
-    fn starte(&mut self, ctx: &egui::Context) {
-        let herkunft = if self.aus_google {
-            if let Err(e) = google::kennung(&self.link) {
-                self.fehler = Some(format!("{e:#}."));
-                return;
-            }
-            google::merke_link(&self.ordner, &self.link);
-            Herkunft::Google(self.link.clone())
-        } else {
-            let Some(p) = self.datei.clone() else { return };
-            Herkunft::Datei(p)
-        };
+    fn herkunft(&mut self) -> Option<Herkunft> {
+        if !self.aus_google {
+            return self.datei.clone().map(Herkunft::Datei);
+        }
+        if let Err(e) = google::kennung(&self.link) {
+            self.fehler = Some(format!("{e:#}."));
+            return None;
+        }
+        google::merke_link(&self.ordner, &self.link);
+        Some(Herkunft::Google(self.link.clone()))
+    }
+    fn im_hintergrund(&mut self, ctx: &egui::Context, arbeit: impl FnOnce(&dyn Fn(String)) -> Nachricht + Send + 'static) {
         let (tx, rx) = channel();
-        let (ordner, neu, ctx) = (self.ordner.clone(), self.neu_laden, ctx.clone());
+        let ctx = ctx.clone();
         self.laeuft = Some(rx);
-        self.verwerfe();
+        self.fehler = None;
+        self.gespeichert = None;
         self.status = "Starte …".into();
         std::thread::spawn(move || {
             let melde = |t: String| {
                 let _ = tx.send(Nachricht::Status(t));
                 ctx.request_repaint();
             };
-            let r = sc_abgleich::vergleiche(&herkunft, &ordner, neu, &melde);
-            let _ = tx.send(Nachricht::Fertig(r.map(|e| Box::new(Ansicht::neu(e))).map_err(|e| format!("{e:#}"))));
+            let n = arbeit(&melde);
+            let _ = tx.send(n);
+            drop(tx);
             ctx.request_repaint();
+        });
+    }
+    fn starte(&mut self, ctx: &egui::Context) {
+        let Some(herkunft) = self.herkunft() else { return };
+        let (ordner, neu) = (self.ordner.clone(), self.neu_laden);
+        self.verwerfe();
+        self.im_hintergrund(ctx, move |melde| {
+            let r = sc_abgleich::vergleiche(&herkunft, &ordner, neu, melde);
+            Nachricht::Fertig(r.map(|e| Box::new(Ansicht::neu(e))).map_err(|e| format!("{e:#}")))
+        });
+    }
+    fn starte_odoo(&mut self, ctx: &egui::Context) {
+        let Some(herkunft) = self.herkunft() else { return };
+        self.odoo.ergebnis = None;
+        // Mit den neuen Eintraegen gilt die Liste, mit der sie berechnet wurden
+        let fertig = self.ansicht.as_ref().filter(|_| self.odoo.mit_spiel).map(|a| Soll::neu(&a.stand.liste, Some(&Ergebnis::baue(&a.stand))));
+        let (ordner, zugang, opt) = (self.ordner.clone(), self.odoo.zugang.clone(), self.odoo.optionen);
+        self.im_hintergrund(ctx, move |melde| {
+            let lauf = || -> anyhow::Result<OdooErgebnis> {
+                melde("Verbinde mit Odoo …".into());
+                let odoo = Odoo::verbinde(&zugang)?;
+                let soll = match fertig {
+                    Some(s) => s,
+                    None => Soll::neu(&sc_abgleich::lese_liste(&herkunft, &ordner, melde)?, None),
+                };
+                Ok(odoo_abgleich::vergleiche(soll, &Ist::lies(&odoo, melde)?, opt))
+            };
+            Nachricht::Odoo(lauf().map(Box::new).map_err(|e| format!("{e:#}")))
         });
     }
     fn empfange(&mut self) {
@@ -155,6 +167,22 @@ impl App {
                     }
                     return;
                 }
+                Ok(Nachricht::Odoo(r)) => {
+                    self.laeuft = None;
+                    match r {
+                        Ok(e) => {
+                            // IDs aus Odoo gelten ab jetzt auch fuer die Excel mit den fehlenden Items
+                            if let Some(a) = &mut self.ansicht {
+                                a.stand.nummern.ergaenze(&e.nummern);
+                            }
+                            self.fehler = e.nummern.merke(&self.ordner).err().map(|e| format!("{e:#}"));
+                            self.odoo.setze(*e);
+                            self.odoo.merke(&self.ordner);
+                        }
+                        Err(e) => self.fehler = Some(e),
+                    }
+                    return;
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.laeuft = None;
@@ -165,8 +193,8 @@ impl App {
         }
     }
     fn speichere(&mut self) {
-        let Some(a) = &self.ansicht else { return };
-        let mut dialog = rfd::FileDialog::new().add_filter("Excel", &["xlsx"]).set_file_name("Fehlende_Items.xlsx");
+        let name = if self.bereich == Bereich::Spiel { "Fehlende_Items.xlsx" } else { "Odoo_Abweichungen.xlsx" };
+        let mut dialog = rfd::FileDialog::new().add_filter("Excel", &["xlsx"]).set_file_name(name);
         if let Some(o) = self.datei.as_deref().filter(|_| !self.aus_google).and_then(Path::parent) {
             dialog = dialog.set_directory(o);
         }
@@ -178,7 +206,18 @@ impl App {
             self.fehler = Some("Das ist deine Ausgangsliste. Bitte einen anderen Namen wählen, damit sie nicht überschrieben wird.".into());
             return;
         }
-        match a.ergebnis.speichere(&ziel) {
+        let r = match (self.bereich, &mut self.ansicht, &self.odoo.ergebnis) {
+            (Bereich::Spiel, Some(a), _) => {
+                let e = Ergebnis::baue(&a.stand);
+                let r = e.speichere(&ziel).and_then(|()| e.nummern.merke(&self.ordner));
+                let n = e.nummern;
+                a.stand.nummern.ergaenze(&n);
+                r
+            }
+            (Bereich::Odoo, _, Some(e)) => e.speichere(&ziel),
+            _ => return,
+        };
+        match r {
             Ok(()) => {
                 self.gespeichert = Some(ziel);
                 self.fehler = None;
@@ -192,7 +231,7 @@ impl App {
         ui.add_space(8.0);
         ui.add_enabled_ui(frei, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Vergleichen mit:");
+                ui.label("Deine Liste:");
                 let mut geaendert = ui.radio_value(&mut self.aus_google, true, "Google Sheet").changed();
                 geaendert |= ui.radio_value(&mut self.aus_google, false, "Excel-Datei").changed();
                 if geaendert {
@@ -229,6 +268,54 @@ impl App {
                 }
             });
         });
+        ui.separator();
+        ui.horizontal(|ui| {
+            for (b, t) in [(Bereich::Spiel, "Fehlende Items"), (Bereich::Odoo, "Abgleich mit Odoo")] {
+                if ui.selectable_label(self.bereich == b, RichText::new(t).size(16.0)).clicked() && self.bereich != b {
+                    self.bereich = b;
+                    self.gespeichert = None;
+                    if frei {
+                        self.fehler = None;
+                    }
+                }
+            }
+        });
+        ui.add_space(2.0);
+        let da = match self.bereich {
+            Bereich::Spiel => {
+                self.spieldaten(ui, frei);
+                self.ansicht.is_some()
+            }
+            Bereich::Odoo => {
+                let spiel_da = self.ansicht.is_some();
+                ui.add_enabled_ui(frei, |ui| self.odoo.eingabe(ui, spiel_da));
+                self.odoo.ergebnis.is_some()
+            }
+        };
+        ui.horizontal(|ui| {
+            let text = if self.bereich == Bereich::Spiel { "Abgleich starten" } else { "Mit Odoo vergleichen" };
+            let knopf = egui::Button::new(RichText::new(text).strong());
+            if ui.add_enabled(frei && (self.aus_google || self.datei.is_some()), knopf).clicked() {
+                let ctx = ui.ctx().clone();
+                match self.bereich {
+                    Bereich::Spiel => self.starte(&ctx),
+                    Bereich::Odoo => self.starte_odoo(&ctx),
+                }
+            }
+            if da && ui.button("Excel speichern …").clicked() {
+                self.speichere();
+            }
+            if !frei {
+                ui.spinner();
+                ui.label(&self.status);
+            } else if let Some(z) = &self.gespeichert {
+                ui.label(format!("Gespeichert: {}", dateiname(z))).on_hover_text(z.display().to_string());
+            }
+        });
+        fehlertext(ui, &self.fehler);
+        ui.add_space(6.0);
+    }
+    fn spieldaten(&mut self, ui: &mut egui::Ui, frei: bool) {
         ui.horizontal(|ui| {
             let da = daten::vorhanden(&self.ordner);
             ui.add_enabled_ui(frei && da, |ui| {
@@ -241,113 +328,25 @@ impl App {
                 (true, false) => format!("Vorhandener Stand: {stand}"),
             });
         });
-        ui.horizontal(|ui| {
-            let knopf = egui::Button::new(RichText::new("Abgleich starten").strong());
-            if ui.add_enabled(frei && (self.aus_google || self.datei.is_some()), knopf).clicked() {
-                self.starte(&ui.ctx().clone());
-            }
-            if self.ansicht.is_some() && ui.button("Excel speichern …").clicked() {
-                self.speichere();
-            }
-            if !frei {
-                ui.spinner();
-                ui.label(&self.status);
-            } else if let Some(z) = &self.gespeichert {
-                ui.label(format!("Gespeichert: {}", dateiname(z))).on_hover_text(z.display().to_string());
-            }
-        });
-        if let Some(f) = &self.fehler {
-            ui.colored_label(ui.visuals().error_fg_color, f);
-        }
-        ui.add_space(6.0);
     }
-
-    fn tabelle(&mut self, ui: &mut egui::Ui) {
-        let Some(a) = &self.ansicht else {
-            ui.centered_and_justified(|ui| {
-                ui.weak(if self.laeuft.is_some() { "Der Abgleich läuft." } else { "Hier erscheinen nach dem Abgleich die fehlenden Items." });
-            });
-            return;
-        };
-        let e = &a.ergebnis;
-        ui.label(format!("{} Spiel-Items verglichen, {} davon stehen schon in deiner Liste.", e.items, e.vorhanden));
-        if e.ignoriert > 0 {
-            ui.label(format!("{} davon sind über dein Blatt „Ignore“ zugeordnet.", e.ignoriert));
+    fn inhalt(&mut self, ui: &mut egui::Ui) {
+        let laeuft = self.laeuft.is_some();
+        if self.bereich == Bereich::Odoo {
+            return self.odoo.zeige(ui, laeuft);
         }
-        if !e.warnungen.is_empty() {
-            let titel = RichText::new(format!("Auffällig in deiner Liste ({})", e.warnungen.len())).color(ui.visuals().warn_fg_color);
-            egui::CollapsingHeader::new(titel).id_salt("warnungen").default_open(e.warnungen.len() <= 3).show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
-                    for w in &e.warnungen {
-                        ui.label(w);
-                    }
-                });
-            });
-        }
-        if !e.neue_kategorien.is_empty() {
-            ui.label(format!("Neue Kategorien: {}", e.neue_kategorien.join(", ")));
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            for (r, t) in [
-                (Reiter::Neu, format!("Neue Produkte ({})", e.produkte.len())),
-                (Reiter::Varianten, format!("Fehlende Varianten ({})", e.fehlende_varianten)),
-                (Reiter::Pruefen, format!("Prüfen ({})", e.pruefen.len())),
-                (Reiter::Erkannt, format!("Andere Schreibweise ({})", e.erkannt.len())),
-            ] {
-                ui.selectable_value(&mut self.reiter, r, t);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Suchen").desired_width(220.0));
-            });
-        });
-        let hinweis = match self.reiter {
-            Reiter::Neu => "Diese Produkte gibt es in deiner Liste noch gar nicht.",
-            Reiter::Varianten => "Diese Produkte hast du schon, es fehlen aber Varianten.",
-            Reiter::Pruefen => "Hier ist unklar, ob du das Item schon unter anderem Namen hast. Es zählt nicht als fehlend. Bestätigte Fälle kannst du ins Blatt „Ignore“ eintragen.",
-            Reiter::Erkannt => "Diese Items hast du schon, sie heißen im Spiel nur etwas anders. Mit einem Eintrag im Blatt „Ignore“ verschwinden sie hier.",
-        };
-        ui.weak(hinweis);
-        ui.add_space(4.0);
-        let suche: Vec<String> = glatt(&self.filter).split_whitespace().map(str::to_owned).collect();
-        let zeilen: Vec<&Tabellenzeile> = a.tabellen[self.reiter as usize].iter().filter(|z| suche.iter().all(|s| z.suche.contains(s))).collect();
-        if zeilen.is_empty() {
-            ui.label("Keine Treffer.");
-            return;
-        }
-        let kopf = match self.reiter {
-            Reiter::Neu => ["Produkt", "Kategorie", "Neue External ID", "Varianten"],
-            Reiter::Varianten => ["Produkt", "Kategorie", "Deine External ID", "Fehlende Varianten"],
-            Reiter::Pruefen => ["Name im Spiel", "Vermutlich vorhanden als", "Deine External ID", "Grund"],
-            Reiter::Erkannt => ["Name im Spiel", "Bei dir vorhanden als", "Deine External ID", "Kategorie"],
-        };
-        let breite = ui.available_width();
-        TableBuilder::new(ui)
-            .id_salt(self.reiter as usize)
-            .striped(true)
-            .auto_shrink(false)
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::initial(breite * 0.28).at_least(120.0).clip(true).resizable(true))
-            .column(Column::initial(breite * 0.24).at_least(100.0).clip(true).resizable(true))
-            .column(Column::initial(130.0).at_least(80.0).clip(true).resizable(true))
-            .column(Column::remainder().clip(true))
-            .header(22.0, |mut h| {
-                for k in kopf {
-                    h.col(|ui| {
-                        ui.strong(k);
-                    });
+        match &mut self.ansicht {
+            Some(a) => {
+                if a.zeige(ui, &self.ordner) {
+                    self.odoo.ergebnis = None;
+                    self.gespeichert = None;
                 }
-            })
-            .body(|b| {
-                b.rows(20.0, zeilen.len(), |mut z| {
-                    let i = z.index();
-                    for t in &zeilen[i].spalten {
-                        z.col(|ui| {
-                            ui.add(egui::Label::new(t).truncate());
-                        });
-                    }
+            }
+            None => {
+                ui.centered_and_justified(|ui| {
+                    ui.weak(if laeuft { "Der Abgleich läuft." } else { "Hier erscheinen nach dem Abgleich die fehlenden Items." });
                 });
-            });
+            }
+        }
     }
 }
 
@@ -361,7 +360,7 @@ impl eframe::App for App {
             }
         }
         egui::Panel::top("eingabe").show(ui, |ui| self.eingabe(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.tabelle(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.inhalt(ui));
         if schwebt {
             let r = ui.ctx().content_rect();
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("ablegen")));

@@ -2,10 +2,15 @@
 pub mod abgleich;
 pub mod ausgabe;
 pub mod daten;
+pub mod entscheidung;
 pub mod google;
 pub mod liste;
 pub mod namen;
+pub mod nummern;
+pub mod odoo;
+pub mod odoo_abgleich;
 pub mod regeln;
+pub mod schluessel;
 
 use std::path::{Path, PathBuf};
 
@@ -17,19 +22,27 @@ pub enum Herkunft {
     Datei(PathBuf),
 }
 
-/// Kompletter Lauf: Liste und Spieldaten lesen, vergleichen, Ergebnis zusammenstellen.
-pub fn vergleiche(liste: &Herkunft, daten: &Path, neu_laden: bool, melde: &dyn Fn(String)) -> anyhow::Result<ausgabe::Ergebnis> {
+/// Kompletter Lauf: Liste und Spieldaten lesen, vergleichen, gespeicherte Entscheidungen anwenden.
+pub fn vergleiche(liste: &Herkunft, daten: &Path, neu_laden: bool, melde: &dyn Fn(String)) -> anyhow::Result<entscheidung::Arbeitsstand> {
+    let liste = lese_liste(liste, daten, melde)?;
+    let quelle = daten::Quelle::oeffne(daten, neu_laden, melde)?;
+    melde("Vergleiche …".into());
+    let abgleich = abgleich::Abgleich::rechne(&liste, quelle.items, &quelle.schiffe);
+    let mut stand = entscheidung::Arbeitsstand::neu(liste, abgleich, quelle.rohzahl, quelle.stand);
+    stand.lade_entscheidungen(daten);
+    stand.nummern = nummern::Nummern::lade(daten);
+    Ok(stand)
+}
+
+/// Laedt die Liste bei Bedarf aus Google Sheets und liest sie ein.
+pub fn lese_liste(liste: &Herkunft, ordner: &Path, melde: &dyn Fn(String)) -> anyhow::Result<liste::Liste> {
     let pfad = match liste {
         Herkunft::Google(link) => {
             melde("Lade deine Liste aus Google Sheets …".into());
-            google::lade(link, daten)?
+            google::lade(link, ordner)?
         }
         Herkunft::Datei(p) => p.clone(),
     };
     melde("Lese deine Liste …".into());
-    let liste = liste::Liste::lese(&pfad)?;
-    let quelle = daten::Quelle::oeffne(daten, neu_laden, melde)?;
-    melde("Vergleiche …".into());
-    let abgleich = abgleich::Abgleich::rechne(&liste, quelle.items, &quelle.schiffe);
-    Ok(ausgabe::Ergebnis::baue(liste, abgleich, quelle.rohzahl, quelle.stand))
+    liste::Liste::lese(&pfad)
 }

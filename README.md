@@ -1,17 +1,50 @@
 # Star-Citizen-Abgleich
 
-Vergleicht eine Odoo-Artikelliste (Excel) mit den ausgelesenen Star-Citizen-Spieldaten und schreibt alles, was fehlt, als Excel im selben Schema.
+Vergleicht eine Odoo-Artikelliste (Excel) mit den ausgelesenen Star-Citizen-Spieldaten und schreibt alles, was fehlt, als Excel im selben Schema. Auf Wunsch prüft das Programm auch, ob Odoo selbst zur Liste passt.
 
 ## Benutzen
 
 1. `sc-abgleich.exe` starten.
 2. Link zum Google Sheet eintragen. Die App merkt ihn sich und lädt die Liste bei jedem Abgleich frisch. Das Sheet muss für „Jeder, der über den Link verfügt“ freigegeben sein. Alternativ „Excel-Datei“ wählen (ganze Mappe).
 3. „Abgleich starten“. Beim ersten Mal werden rund 125 MB Spieldaten geladen. Nach einem Patch „Spieldaten neu laden“ anhaken.
-4. „Excel speichern …“.
+4. Bei Bedarf entscheiden, was mit einzelnen Einträgen passiert (siehe unten).
+5. „Excel speichern …“.
 
 Die App liest das Sheet nur. Neue Items müssen dort nachgetragen werden, sonst erscheinen sie beim nächsten Abgleich wieder als fehlend.
 
-Die Spieldaten liegen unter `%LOCALAPPDATA%\sc-abgleich` und können jederzeit gelöscht werden.
+Alle Daten liegen unter `%LOCALAPPDATA%\sc-abgleich`. Die Spieldaten (`items.json` usw.) können jederzeit gelöscht werden. Behalten solltest du `entscheidungen.json` und `vergebene-ids.json`: Darin stehen deine Entscheidungen und die schon vergebenen External IDs.
+
+## Entscheiden, was ein Eintrag ist
+
+Zu jedem fehlenden oder unklaren Eintrag macht das Programm einen Vorschlag. Zeile anklicken, unten ändern, „Übernehmen“:
+
+| Entscheidung | Ergebnis in der Excel |
+|---|---|
+| Neues Produkt | Zeile in Products, bei Varianten dazu ein neues Attribut in Attributes & Variants |
+| Variante eines vorhandenen Produkts | neuer Wert in Attributes & Variants (das Attribut wird erweitert oder angelegt) und Zeile in Products Ergänzung |
+| Ignore-Liste | gelbe Zeile im Blatt Ignore, zum Kopieren in die eigene Liste |
+| Offen lassen | nur eine Erinnerung im Blatt Prüfen |
+
+Mit Strg oder Umschalt lassen sich mehrere Einträge auf einmal entscheiden. Ein Stern markiert eigene Entscheidungen. Sie bleiben gespeichert und gelten auch beim nächsten Abgleich.
+
+## Abgleich mit Odoo
+
+Liest Kategorien, Tags, Attribute, Varianten und Produkte über die Odoo-Schnittstelle und vergleicht sie mit der Liste. Das Programm ändert nichts in Odoo. Die Excel enthält nur die Abweichungen: ein Blatt „Abweichungen“ mit allen Unterschieden und je ein Blatt mit den Zeilen zum Import.
+
+Gebraucht werden die Adresse und ein API-Schlüssel (in Odoo im eigenen Profil unter „Sicherheit“). Bis Odoo 18 kommen Datenbank und Benutzer dazu. Unter Windows kann der Schlüssel in der Anmeldeinformationsverwaltung gemerkt werden, sonst wird er nirgends gespeichert.
+
+| Art | Bedeutung |
+|---|---|
+| Fehlt in Odoo | steht in der Liste, nicht in Odoo |
+| Falsch in Odoo | Name, Kategorie, Tags oder Varianten weichen ab, der Import korrigiert es |
+| Von Hand klären | lässt sich nicht sicher importieren, z. B. andere External ID oder doppelte Attributzeile |
+| Nur in Odoo | steht in Odoo, aber nicht in der Liste |
+
+Beim Import beachten:
+
+- Reihenfolge wie im Blatt „Hinweise“.
+- Alle Spalten müssen zugeordnet sein, vor allem jede „External ID“.
+- Für „Products Ergänzung“ vorher den Entwicklermodus einschalten. Nur dann gibt es das Feld „Product Attributes / Database ID“, ohne das Odoo doppelte Attributzeilen anlegt.
 
 ## Blatt „Ignore“
 
@@ -31,6 +64,9 @@ Heißt ein Item in Odoo anders als im Spiel, trägt man es im Blatt „Ignore“
     sc-abgleich-cli "https://docs.google.com/spreadsheets/d/…"
     sc-abgleich-cli Liste.xlsx -o Fehlende_Items.xlsx
     sc-abgleich-cli --neu                   # Spieldaten frisch laden
+
+    # PowerShell: Liste mit Odoo vergleichen
+    $env:SC_ODOO_KEY = "…"; sc-abgleich-cli Liste.xlsx --odoo https://firma.odoo.com --mit-spiel
 
 ## Selbst bauen
 
@@ -67,8 +103,13 @@ Alles Inhaltliche steht in `src/regeln.rs`: welche Item-Typen zählen, Kategorie
 | `src/liste.rs` | Odoo-Liste einlesen |
 | `src/daten.rs` | Spieldaten laden und filtern |
 | `src/abgleich.rs` | Vergleich, Trennung in Produkt und Variante |
+| `src/entscheidung.rs` | Vorschläge und eigene Entscheidungen |
+| `src/nummern.rs` | vergebene External IDs merken |
 | `src/ausgabe.rs` | IDs vergeben, Excel schreiben |
-| `src/main.rs` | Fenster |
+| `src/odoo.rs` | Odoo lesen (JSON-2 ab Version 19, sonst JSON-RPC) |
+| `src/odoo_abgleich.rs` | Liste mit Odoo vergleichen, Excel mit den Abweichungen |
+| `src/schluessel.rs` | API-Schlüssel in Windows merken |
+| `src/main.rs`, `src/gui/` | Fenster |
 | `src/bin/cli.rs` | Kommandozeile |
 
 Quelle der Spieldaten: https://github.com/StarCitizenWiki/scunpacked-data
