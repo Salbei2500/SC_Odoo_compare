@@ -11,13 +11,24 @@ mod gui {
             ui.colored_label(ui.visuals().error_fg_color, f);
         }
     }
+    /// Eingabefeld um "Einfuegen" im Rechtsklick-Menue ergaenzen, Strg+V geht ohnehin
+    pub fn mit_einfuegen(r: egui::Response) -> egui::Response {
+        r.context_menu(|ui| {
+            if ui.button("Einfügen").clicked() {
+                r.request_focus();
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ui.close();
+            }
+        });
+        r
+    }
     pub fn suchworte(t: &str) -> Vec<String> {
         sc_abgleich::namen::glatt(t).split_whitespace().map(str::to_owned).collect()
     }
 }
 
 use eframe::egui::{self, Color32, RichText};
-use gui::{entscheiden::Ansicht, fehlertext, odoo::OdooAnsicht};
+use gui::{entscheiden::Ansicht, fehlertext, mit_einfuegen, odoo::OdooAnsicht};
 use sc_abgleich::odoo::Odoo;
 use sc_abgleich::odoo_abgleich::{self, Ist, OdooErgebnis, Soll};
 use sc_abgleich::{ausgabe::Ergebnis, daten, google, Herkunft};
@@ -242,7 +253,7 @@ impl App {
                 if self.aus_google {
                     let feld = egui::TextEdit::singleline(&mut self.link).hint_text("Link zum Google Sheet");
                     let platz = ui.available_width() - 260.0;
-                    if ui.add(feld.desired_width(platz.max(200.0))).changed() {
+                    if mit_einfuegen(ui.add(feld.desired_width(platz.max(200.0)))).changed() {
                         self.verwerfe();
                     }
                     if ui.button("Im Browser öffnen").clicked() {

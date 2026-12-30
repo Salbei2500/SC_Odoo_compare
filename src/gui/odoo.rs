@@ -1,5 +1,5 @@
 //! Bereich "Abgleich mit Odoo": Zugang, Optionen und Tabelle der Abweichungen.
-use super::suchworte;
+use super::{mit_einfuegen, suchworte};
 use eframe::egui::{self, Align, Layout, RichText};
 use egui_extras::{Column, TableBuilder};
 use sc_abgleich::namen::glatt;
@@ -56,7 +56,7 @@ impl OdooAnsicht {
             let mut feld = |ui: &mut egui::Ui, name: &str, text: &mut String, hinweis: &str, geheim: bool| {
                 ui.label(name);
                 let hoehe = ui.spacing().interact_size.y;
-                neu |= ui.add_sized([290.0, hoehe], egui::TextEdit::singleline(text).hint_text(hinweis).password(geheim)).changed();
+                neu |= mit_einfuegen(ui.add_sized([290.0, hoehe], egui::TextEdit::singleline(text).hint_text(hinweis).password(geheim))).changed();
             };
             feld(ui, "Odoo-Adresse", &mut self.zugang.url, "https://firma.odoo.com", false);
             feld(ui, "API-Schlüssel", &mut self.zugang.schluessel, "", true);

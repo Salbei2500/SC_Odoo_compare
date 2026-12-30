@@ -1,5 +1,5 @@
 //! Ergebnis des Spielvergleichs: Tabelle der Eintraege und Auswahl, was mit ihnen passiert.
-use super::{fehlertext, suchworte, SCHMAL};
+use super::{fehlertext, mit_einfuegen, suchworte, SCHMAL};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 use egui_extras::{Column, TableBuilder};
 use sc_abgleich::ausgabe::Ergebnis;
@@ -262,7 +262,7 @@ impl Ansicht {
             Herkunft::AndereSchreibweise => "Diese Items hast du schon, sie heißen im Spiel nur etwas anders. Mit „Ignore“ verschwinden sie hier.",
         });
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.suche).hint_text("Suchen").desired_width(200.0));
+            mit_einfuegen(ui.add(egui::TextEdit::singleline(&mut self.suche).hint_text("Suchen").desired_width(200.0)));
             let text = |f: Filter| match f {
                 Filter::Alle => "Alle Entscheidungen",
                 Filter::Geaendert => "Von dir geändert",
@@ -390,7 +390,7 @@ impl Ansicht {
         ui.add_space(2.0);
         let zeile = |ui: &mut egui::Ui, name: &str, text: &mut String, hinweis: &str| {
             ui.label(name);
-            ui.add(egui::TextEdit::singleline(text).hint_text(hinweis).desired_width(420.0));
+            mit_einfuegen(ui.add(egui::TextEdit::singleline(text).hint_text(hinweis).desired_width(420.0)));
         };
         match f.art {
             Art::Produkt => {
@@ -403,7 +403,7 @@ impl Ansicht {
                     }
                     ui.label("Kategorie");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut f.kategorie).hint_text("leer = Vorschlag je Eintrag").desired_width(420.0));
+                        mit_einfuegen(ui.add(egui::TextEdit::singleline(&mut f.kategorie).hint_text("leer = Vorschlag je Eintrag").desired_width(420.0)));
                         egui::ComboBox::from_id_salt("kategorie").selected_text("Auswählen").width(110.0).height(260.0).show_ui(ui, |ui| {
                             ui.set_min_width(300.0);
                             for k in &self.kategorien {
@@ -429,7 +429,7 @@ impl Ansicht {
                             }
                         }
                         None => {
-                            ui.add(egui::TextEdit::singleline(&mut f.suche).hint_text("In deiner Liste suchen, z. B. odyssey helmet").desired_width(420.0));
+                            mit_einfuegen(ui.add(egui::TextEdit::singleline(&mut f.suche).hint_text("In deiner Liste suchen, z. B. odyssey helmet").desired_width(420.0)));
                         }
                     });
                     ui.end_row();
