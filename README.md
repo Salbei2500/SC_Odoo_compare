@@ -13,6 +13,18 @@ Die App liest das Sheet nur. Neue Items müssen dort nachgetragen werden, sonst 
 
 Die Spieldaten liegen unter `%LOCALAPPDATA%\sc-abgleich` und können jederzeit gelöscht werden.
 
+## Blatt „Ignore“
+
+Heißt ein Item in Odoo anders als im Spiel, trägt man es im Blatt „Ignore“ der Liste ein. Es gilt dann als vorhanden und erscheint weder unter „Prüfen“ noch als fehlend.
+
+| Name im Spiel | Name Odoo | External ID |
+|---|---|---|
+| Calva Helmet Daybreaker | Calva Racing Helmet Daybreaker | |
+
+- Der Name im Spiel ist Pflicht. Odoo-Name (Produkt und Variante) und External ID (`productid…` oder `variantID…`) sind freiwillig.
+- Die ersten drei Spalten der Ergebnisblätter „Prüfen“ und „Andere Schreibweise“ lassen sich direkt hineinkopieren.
+- Tippfehler im Blatt und doppelte External IDs meldet das Programm unter „Auffällig in deiner Liste“.
+
 ## Kommandozeile
 
     sc-abgleich-cli                         # beim Bauen voreingestelltes Google Sheet

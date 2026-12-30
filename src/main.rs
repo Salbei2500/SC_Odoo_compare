@@ -271,6 +271,19 @@ impl App {
         };
         let e = &a.ergebnis;
         ui.label(format!("{} Spiel-Items verglichen, {} davon stehen schon in deiner Liste.", e.items, e.vorhanden));
+        if e.ignoriert > 0 {
+            ui.label(format!("{} davon sind über dein Blatt „Ignore“ zugeordnet.", e.ignoriert));
+        }
+        if !e.warnungen.is_empty() {
+            let titel = RichText::new(format!("Auffällig in deiner Liste ({})", e.warnungen.len())).color(ui.visuals().warn_fg_color);
+            egui::CollapsingHeader::new(titel).id_salt("warnungen").default_open(e.warnungen.len() <= 3).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                    for w in &e.warnungen {
+                        ui.label(w);
+                    }
+                });
+            });
+        }
         if !e.neue_kategorien.is_empty() {
             ui.label(format!("Neue Kategorien: {}", e.neue_kategorien.join(", ")));
         }
@@ -291,8 +304,8 @@ impl App {
         let hinweis = match self.reiter {
             Reiter::Neu => "Diese Produkte gibt es in deiner Liste noch gar nicht.",
             Reiter::Varianten => "Diese Produkte hast du schon, es fehlen aber Varianten.",
-            Reiter::Pruefen => "Hier ist unklar, ob du das Item schon unter anderem Namen hast. Es zählt nicht als fehlend.",
-            Reiter::Erkannt => "Diese Items hast du schon, sie heißen im Spiel nur etwas anders. Hier ist nichts zu tun.",
+            Reiter::Pruefen => "Hier ist unklar, ob du das Item schon unter anderem Namen hast. Es zählt nicht als fehlend. Bestätigte Fälle kannst du ins Blatt „Ignore“ eintragen.",
+            Reiter::Erkannt => "Diese Items hast du schon, sie heißen im Spiel nur etwas anders. Mit einem Eintrag im Blatt „Ignore“ verschwinden sie hier.",
         };
         ui.weak(hinweis);
         ui.add_space(4.0);

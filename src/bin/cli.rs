@@ -52,6 +52,10 @@ fn lauf() -> anyhow::Result<()> {
     e.speichere(&ausgabe)?;
     println!("{} Einträge in den Spieldaten, {} echte Items, {} schon vorhanden (davon {} anders geschrieben)", e.rohzahl, e.items, e.vorhanden, e.erkannt.len());
     println!("{} neue Produkte, {} vorhandene Produkte mit {} fehlenden Varianten, {} zu prüfen", e.produkte.len(), e.ergaenzungen.len(), e.fehlende_varianten, e.pruefen.len());
+    println!("{} über das Blatt Ignore zugeordnet", e.ignoriert);
+    for w in &e.warnungen {
+        println!("Achtung: {w}");
+    }
     println!("Neue Kategorien: {}", if e.neue_kategorien.is_empty() { "keine".into() } else { e.neue_kategorien.join(", ") });
     println!("-> {}", ausgabe.display());
     Ok(())

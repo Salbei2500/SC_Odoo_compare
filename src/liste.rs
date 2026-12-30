@@ -40,7 +40,18 @@ pub struct Attribut {
     pub werte: Vec<(String, String)>,
 }
 
+/// Zeile aus dem Blatt "Ignore": Name im Spiel, Name in Odoo, External ID. Die letzten beiden duerfen fehlen.
+#[derive(Clone, Debug, Default)]
+pub struct Ignoriert {
+    /// Zeilennummer in der Tabelle
+    pub zeile: usize,
+    pub spiel: String,
+    pub odoo: String,
+    pub id: String,
+}
+
 pub struct Liste {
+    pub ignoriert: Vec<Ignoriert>,
     pub blaetter: HashMap<String, Range<Data>>,
     pub produkte: Vec<Produkt>,
     pub attribute: IndexMap<String, Attribut>,
@@ -51,6 +62,7 @@ pub struct Liste {
 pub const PRODUCTS: &str = "Products";
 pub const ATTRIBUTE: &str = "Attributes & Variants";
 pub const KATEGORIEN: &str = "Kategorien";
+pub const IGNORE: &str = "Ignore";
 pub const WEITERE: [&str; 2] = ["Ecommerce Kategorien", "Tags"];
 
 pub fn zeilen(r: &Range<Data>, ab: u32) -> Vec<Zeile> {
@@ -59,6 +71,13 @@ pub fn zeilen(r: &Range<Data>, ab: u32) -> Vec<Zeile> {
         .map(|z| (0..=b).map(|s| r.get_value((z, s)).cloned().unwrap_or_default()).collect::<Zeile>())
         .filter(|z| z.iter().any(|d| *d != Data::Empty))
         .collect()
+}
+
+fn lese_ignoriert(r: &Range<Data>) -> Vec<Ignoriert> {
+    let feld = |z: u32, s: u32| r.get_value((z, s)).map(text).unwrap_or_default().trim().to_owned();
+    let bis = r.end().map_or(0, |e| e.0);
+    let zeile = |z| Ignoriert { zeile: z as usize + 1, spiel: feld(z, 0), odoo: feld(z, 1), id: feld(z, 2) };
+    (1..=bis).map(zeile).filter(|i| !i.spiel.is_empty()).collect()
 }
 
 impl Liste {
@@ -100,7 +119,8 @@ impl Liste {
             }
         }
         let kategorien = zeilen(&blaetter[KATEGORIEN], 1).iter().map(|z| (feld(z, 1), feld(z, 2))).collect();
-        Ok(Self { blaetter, produkte, attribute, kategorien })
+        let ignoriert = blaetter.iter().find(|(n, _)| n.trim().eq_ignore_ascii_case(IGNORE)).map(|(_, r)| lese_ignoriert(r)).unwrap_or_default();
+        Ok(Self { ignoriert, blaetter, produkte, attribute, kategorien })
     }
     pub fn varianten(&self, p: &Produkt) -> &[(String, String)] {
         self.attribute.get(&p.attribut).map_or(&[], |a| &a.werte)

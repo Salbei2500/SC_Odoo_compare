@@ -44,6 +44,10 @@ pub struct Abgleich {
     pub unsicher: Vec<Unsicher>,
     /// Vorhanden, nur anders geschrieben
     pub erkannt: Vec<Unsicher>,
+    /// Anzahl der Items, die ueber das Blatt "Ignore" zugeordnet sind
+    pub ignoriert: usize,
+    /// Auffaelligkeiten in der Liste
+    pub warnungen: Vec<String>,
     pub items: usize,
     pub vorhanden: usize,
 }
@@ -125,6 +129,26 @@ impl Abgleich {
             })
         };
         let gefunden: Vec<Option<usize>> = items.iter().map(finde).collect();
+        // ---- Blatt "Ignore": vom Benutzer bestaetigte Zuordnungen, Name im Spiel -> Produkt der Liste
+        let mut warnungen = doppelte_ids(liste);
+        let mut bestaetigt: HashMap<Worte, Option<usize>> = HashMap::new();
+        let mut belegt: HashSet<Worte> = HashSet::new();
+        for z in &liste.ignoriert {
+            let (spiel, odoo) = (worte(&z.spiel), worte(&z.odoo));
+            let nach_id = || liste.produkte.iter().position(|p| !z.id.is_empty() && (p.id == z.id || liste.varianten(p).iter().any(|(_, v)| *v == z.id)));
+            let nach_name = || erstes.get(&odoo).copied().or_else(|| liste.produkte.iter().position(|p| !odoo.is_empty() && worte(&p.name) == odoo));
+            let produkt = nach_name().or_else(nach_id);
+            if !im_spiel.contains_key(&spiel) {
+                warnungen.push(format!("Blatt Ignore, Zeile {}: „{}“ gibt es im Spiel nicht (Spalte „Name im Spiel“).", z.zeile, z.spiel));
+            }
+            if produkt.is_none() && !(z.odoo.is_empty() && z.id.is_empty()) {
+                let was = if z.odoo.is_empty() { &z.id } else { &z.odoo };
+                warnungen.push(format!("Blatt Ignore, Zeile {}: „{was}“ steht nicht in deiner Liste.", z.zeile));
+            }
+            belegt.insert(odoo);
+            bestaetigt.insert(spiel, produkt);
+        }
+        let gleichnamig: HashSet<Worte> = im_spiel.iter().filter(|(_, n)| **n > 1).map(|(w, _)| (*w).clone()).collect();
         // ---- Kategorien aus den Treffern lernen
         let mut lern: HashMap<(String, Option<String>, Option<String>), Zaehler<String>> = HashMap::new();
         let mut wurzel_produkt = WurzelProdukt::new();
@@ -223,7 +247,7 @@ impl Abgleich {
             nach_locker.entry(locker(&ohne_klammer(n))).or_default().push(o);
         }
         let (mut neu, mut unsicher) = (vec![], vec![]);
-        let mut vergeben = vec![false; offen.len()];
+        let mut vergeben: Vec<bool> = offen.iter().map(|(n, _)| belegt.contains(&worte(n))).collect();
         let anzahl = items.len();
         let zugeordnet: Vec<(Item, String)> = {
             let fehlt: Vec<Option<String>> = items.iter().zip(&gefunden).map(|(x, g)| g.is_none().then(|| kategorie(x))).collect();
@@ -238,7 +262,16 @@ impl Abgleich {
         }
         let mut erkannt = vec![];
         let mut rest = vec![];
+        let mut ignoriert = 0;
         for (item, kategorie) in zugeordnet {
+            if let Some(p) = bestaetigt.get(&item.worte) {
+                // Heissen mehrere Items gleich, gilt die Zeile nur fuer das in derselben Oberkategorie
+                let passt = p.is_none_or(|i| liste.produkte[i].oberkategorie() == ober(&kategorie));
+                if passt || !gleichnamig.contains(&item.worte) {
+                    ignoriert += 1;
+                    continue;
+                }
+            }
             let frei = |i: &usize| !vergeben[*i] && liste.produkte[offen[*i].1].oberkategorie() == ober(&kategorie);
             match gleichwertige.get(&gleichwertig(&item.name)).and_then(|v| v.iter().copied().find(frei)) {
                 Some(i) => {
@@ -272,8 +305,17 @@ impl Abgleich {
         // "Odyssey II Racing Helmet Tan" und erklaert deshalb nicht auch noch den "Odyssey Helmet Tan".
         let offen: Vec<_> = offen.into_iter().zip(vergeben).filter(|(_, v)| !v).map(|(o, _)| o).collect();
         let (neue, ergaenzungen) = gruppiere(liste, neu, &items, &wurzel_produkt, schiffe, &offen, &mut unsicher);
-        Self { neue, ergaenzungen, unsicher, erkannt, items: anzahl, vorhanden }
+        Self { neue, ergaenzungen, unsicher, erkannt, ignoriert, warnungen, items: anzahl, vorhanden }
     }
+}
+
+fn doppelte_ids(liste: &Liste) -> Vec<String> {
+    let mut namen: IndexMap<&str, Vec<&str>> = IndexMap::new();
+    for p in &liste.produkte {
+        namen.entry(&p.id).or_default().push(&p.name);
+    }
+    let doppelt = namen.into_iter().filter(|(id, n)| !id.is_empty() && n.len() > 1);
+    doppelt.map(|(id, n)| format!("Doppelte External ID {id} in Products: {}.", n.join(", "))).collect()
 }
 
 pub fn kategorienamen(liste: &Liste) -> HashSet<String> {
@@ -630,7 +672,7 @@ mod tests {
     use super::*;
     use crate::liste::Attribut;
     fn liste(produkte: &[(&str, &str, &[&str])]) -> Liste {
-        let mut l = Liste { blaetter: HashMap::new(), produkte: vec![], attribute: IndexMap::new(), kategorien: vec![] };
+        let mut l = Liste { ignoriert: vec![], blaetter: HashMap::new(), produkte: vec![], attribute: IndexMap::new(), kategorien: vec![] };
         for (i, (n, k, v)) in produkte.iter().enumerate() {
             l.produkte.push(Produkt { zeile: vec![Default::default(); 14], name: n.to_string(), id: format!("productid{i:06}"), kategorie: k.to_string(), attribut: n.to_string() });
             if !v.is_empty() {
@@ -675,6 +717,31 @@ mod tests {
         // beide neu: ein Produkt, zwei Varianten
         let a = helm(&[], &namen);
         assert_eq!((a.neue.len(), a.neue[0].varianten.len()), (1, 2));
+    }
+    fn zeile(spiel: &str, odoo: &str, id: &str) -> crate::liste::Ignoriert {
+        crate::liste::Ignoriert { zeile: 2, spiel: spiel.into(), odoo: odoo.into(), id: id.into() }
+    }
+    #[test]
+    fn blatt_ignore_loest_unstimmigkeiten() {
+        let namen = ["Calva Helmet", "Dusk Helmet Epoque", "Crypt Helmet", "Nova Helmet"];
+        let rechne = |ignoriert: Vec<_>| {
+            let mut l = liste(&[("Calva Helmet", "Armor / Flight Helmet", &[]), ("Dawn Helmet", "Armor / Flight Helmet", &["Epoque"]), ("Crypt Helmet (Gold)", "Armor / Flight Helmet", &[])]);
+            l.ignoriert = ignoriert;
+            Abgleich::rechne(&l, namen.iter().map(|n| item(n, "Char_Armor_Helmet")).collect(), &[])
+        };
+        let a = rechne(vec![]);
+        assert_eq!((a.vorhanden, a.ignoriert, a.unsicher.len(), a.neue.len()), (1, 0, 1, 2));
+        // mit Odoo-Name, nur mit External ID und ganz ohne Zuordnung
+        let a = rechne(vec![zeile("Dusk Helmet \"Epoque\"", "Dawn Helmet Epoque", ""), zeile("Crypt Helmet", "", "productid000002"), zeile("Nova Helmet", "", "")]);
+        assert_eq!((a.vorhanden, a.ignoriert, a.unsicher.len(), a.neue.len()), (4, 3, 0, 0));
+        assert!(a.warnungen.is_empty(), "{:?}", a.warnungen);
+    }
+    #[test]
+    fn blatt_ignore_meldet_tippfehler() {
+        let mut l = liste(&[("Calva Helmet", "Armor / Flight Helmet", &[])]);
+        l.ignoriert = vec![zeile("Clava Helmet", "Calva Helm", "")];
+        let a = Abgleich::rechne(&l, vec![item("Calva Helmet", "Char_Armor_Helmet")], &[]);
+        assert_eq!((a.warnungen.len(), a.ignoriert), (2, 0));
     }
     #[test]
     fn wort_in_anfuehrungszeichen_ist_variante() {

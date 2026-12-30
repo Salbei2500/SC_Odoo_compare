@@ -22,6 +22,9 @@ pub struct Ergebnis {
     pub pruefen: Vec<PruefZeile>,
     /// Vorhanden, nur anders geschrieben
     pub erkannt: Vec<PruefZeile>,
+    /// Anzahl der ueber das Blatt "Ignore" zugeordneten Items
+    pub ignoriert: usize,
+    pub warnungen: Vec<String>,
     /// variantID -> Wert, nur neu vergebene
     pub neue_werte: HashMap<String, String>,
     pub neue_kategorien: Vec<String>,
@@ -31,6 +34,8 @@ pub struct Ergebnis {
     pub rohzahl: usize,
     pub stand: String,
 }
+
+const AUFFAELLIG: &str = "Auffällig in deiner Liste";
 
 struct Ids {
     produkt: u64,
@@ -205,14 +210,14 @@ impl Ergebnis {
             z
         };
         let (pruefen, erkannt) = (zeilen(a.unsicher), zeilen(a.erkannt));
-        Self { liste, produkte, ergaenzungen, attribute, pruefen, erkannt, neue_werte, neue_kategorien, fehlende_varianten, items: a.items, vorhanden: a.vorhanden, rohzahl, stand }
+        Self { liste, produkte, ergaenzungen, attribute, pruefen, erkannt, ignoriert: a.ignoriert, warnungen: a.warnungen, neue_werte, neue_kategorien, fehlende_varianten, items: a.items, vorhanden: a.vorhanden, rohzahl, stand }
     }
 
     pub fn hinweise(&self) -> Vec<(String, Option<usize>)> {
         let z = |t: &str, n: usize| (t.to_owned(), Some(n));
         let t = |t: &str| (t.to_owned(), None);
         let stand = if self.stand.is_empty() { String::new() } else { format!(", Stand {}", self.stand) };
-        vec![
+        let mut h = vec![
             t("Abgleich Star Citizen – fehlende Items"),
             t(""),
             z("Neue Produkte (Blatt Products)", self.produkte.len()),
@@ -222,6 +227,7 @@ impl Ergebnis {
             z("Verglichene Spiel-Items (nach Name, ohne interne Objekte)", self.items),
             z("Davon schon in deiner Liste", self.vorhanden),
             z("  darunter anders geschrieben (Blatt Andere Schreibweise, nichts zu tun)", self.erkannt.len()),
+            z("  darunter über dein Blatt Ignore zugeordnet", self.ignoriert),
             t(""),
             t("Import-Reihenfolge in Odoo"),
             t("1. Kategorien (neue Zeilen sind gelb)"),
@@ -229,13 +235,19 @@ impl Ergebnis {
             t("3. Products"),
             t("4. Products Ergänzung: gleiche External ID wie bei dir, Varianten-Spalte enthält alte und neue IDs. Bitte zuerst mit einem Produkt testen: Odoo kann beim Import eine zweite Attributzeile anlegen, statt die vorhandene zu erweitern."),
             t(""),
+            t("Stimmt ein Eintrag unter Prüfen oder Andere Schreibweise, kopiere die ersten drei Spalten in dein Blatt Ignore. Dann erscheint er nicht mehr."),
             t("Gelbe Kategorie = gab es in deiner Liste noch nicht."),
             t("Tags enthalten Size, Grade und Klasse. „Buyable ingame“ steht nicht in den Spieldaten und fehlt deshalb."),
             t("Hatte ein vorhandenes Produkt noch keine Varianten, steht bei Products Ergänzung zusätzlich „Default“ für den bisherigen Artikel."),
             t("„Default“ steht für das Grundprodukt ohne weiteren Namen: „TrueDef-Pro Arms“ im Spiel ist „TruDef-Pro Arms“ mit „Default“ bei dir."),
             t("Items mit identischem Namen im Spiel zählen einmal."),
             (format!("Quelle: github.com/StarCitizenWiki/scunpacked-data{stand}"), None),
-        ]
+        ];
+        if !self.warnungen.is_empty() {
+            h.extend([t(""), t(AUFFAELLIG)]);
+            h.extend(self.warnungen.iter().map(|w| t(w)));
+        }
+        h
     }
 
     pub fn speichere(&self, ziel: &Path) -> Result<()> {
@@ -249,7 +261,7 @@ impl Ergebnis {
         let (titel, fett) = (normal.clone().set_font_size(16).set_bold(), links.clone().set_bold());
         blatt.set_column_width(0, 90)?.set_column_width(1, 12)?;
         for (i, (t, n)) in self.hinweise().iter().enumerate() {
-            let f = match i { 0 => &titel, 10 => &fett, _ => &links };
+            let f = if i == 0 { &titel } else if t.starts_with("Import-Reihenfolge") || t == AUFFAELLIG { &fett } else { &links };
             if !t.is_empty() {
                 blatt.write_with_format(i as u32, 0, t, f)?;
             }
