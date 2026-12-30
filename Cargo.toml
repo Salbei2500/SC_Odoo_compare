@@ -1,0 +1,39 @@
+[package]
+name = "sc-abgleich"
+version = "1.2.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Vergleicht eine Odoo-Artikelliste mit den Star-Citizen-Spieldaten und schreibt die fehlenden Items als Excel"
+
+[lib]
+name = "sc_abgleich"
+
+# Fensterprogramm
+[[bin]]
+name = "sc-abgleich"
+path = "src/main.rs"
+
+# Kommandozeile
+[[bin]]
+name = "sc-abgleich-cli"
+path = "src/bin/cli.rs"
+
+[dependencies]
+anyhow = "1"
+calamine = "0.41"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "links", "x11", "wayland"] }
+egui_extras = { version = "0.38", default-features = false }
+indexmap = "2"
+regex = "1"
+rfd = "0.18"
+rust_xlsxwriter = "0.107"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+panic = "abort"
