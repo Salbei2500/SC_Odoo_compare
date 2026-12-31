@@ -30,12 +30,16 @@ mod gui {
 
 use eframe::egui::{self, Color32, RichText};
 use gui::{entscheiden::Ansicht, fehlertext, mit_einfuegen, odoo::OdooAnsicht, sheet::{Aktion, SheetAnsicht}};
+use sc_abgleich::entscheidung::Art::Offen;
 use sc_abgleich::nummern::Nummern;
 use sc_abgleich::odoo::Odoo;
-use sc_abgleich::odoo_abgleich::{self, Ist, OdooErgebnis, Soll};
+use sc_abgleich::odoo_abgleich::{self, Abweichung, Ist, OdooErgebnis, Soll};
+use sc_abgleich::odoo_schreiben::{self, Bericht};
 use sc_abgleich::{ausgabe::Ergebnis, daten, google, Herkunft};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
 fn main() -> eframe::Result {
     let optionen = eframe::NativeOptions {
@@ -47,10 +51,12 @@ fn main() -> eframe::Result {
     eframe::run_native("Star-Citizen-Abgleich", optionen, Box::new(|cc| Ok(Box::new(App::neu(cc, start)))))
 }
 
+type Verglichen = (Box<OdooErgebnis>, Box<Soll>, Option<Bericht>);
 enum Nachricht {
     Status(String),
     Fertig(Result<Box<Ansicht>, String>),
-    Odoo(Result<Box<OdooErgebnis>, String>),
+    /// Vergleich, womit verglichen wurde und nach dem Schreiben der Bericht
+    Odoo(Result<Verglichen, String>),
     Verbunden(Result<String, String>),
     /// geaenderte Zellen, neue Zeilen
     Geschrieben(Result<(u64, u64, Box<Nummern>), String>),
@@ -76,6 +82,8 @@ struct App {
     bereich: Bereich,
     odoo: OdooAnsicht,
     sheet: SheetAnsicht,
+    /// Gesetzt, waehrend in Odoo geschrieben wird: haelt nach dem laufenden Schritt an
+    stopp: Option<Arc<AtomicBool>>,
 }
 
 impl App {
@@ -89,7 +97,7 @@ impl App {
         let odoo = OdooAnsicht::neu(&ordner);
         let mut app = Self {
             aus_google: true, link: google::letzter_link(&ordner), datei: None, neu_laden: false, ordner, laeuft: None, status: String::new(), fehler: None,
-            ansicht: None, gespeichert: None, bereich: Bereich::Spiel, odoo, sheet: SheetAnsicht::neu(),
+            ansicht: None, gespeichert: None, bereich: Bereich::Spiel, odoo, sheet: SheetAnsicht::neu(), stopp: None,
         };
         if let Some(p) = start {
             app.waehle(p);
@@ -158,19 +166,41 @@ impl App {
         let Some(herkunft) = self.herkunft() else { return };
         self.odoo.ergebnis = None;
         // Mit den neuen Eintraegen gilt die Liste, mit der sie berechnet wurden
-        let fertig = self.ansicht.as_ref().filter(|_| self.odoo.mit_spiel).map(|a| Soll::neu(&a.stand.liste, Some(&Ergebnis::baue(&a.stand))));
+        let fertig = self.ansicht.as_ref().filter(|_| self.odoo.mit_spiel).map(|a| {
+            // IDs aus dem Gesamtergebnis, damit sie nicht davon abhaengen, was gerade bestaetigt ist
+            let mut nummern = a.stand.nummern.clone();
+            nummern.ergaenze(&Ergebnis::baue(&a.stand).nummern);
+            let nur = self.odoo.nur_bestaetigte;
+            Soll::neu(&a.stand.liste, Some(&Ergebnis::baue_mit(&a.stand, &nummern, |i| !nur || a.stand.eintraege[i].bestaetigt)))
+        });
         let (ordner, zugang, opt) = (self.ordner.clone(), self.odoo.zugang.clone(), self.odoo.optionen);
         self.im_hintergrund(ctx, move |melde| {
-            let lauf = || -> anyhow::Result<OdooErgebnis> {
+            let lauf = || -> anyhow::Result<_> {
                 melde("Verbinde mit Odoo …".into());
                 let odoo = Odoo::verbinde(&zugang)?;
                 let soll = match fertig {
                     Some(s) => s,
                     None => Soll::neu(&sc_abgleich::lese_liste(&herkunft, &ordner, melde)?, None),
                 };
-                Ok(odoo_abgleich::vergleiche(soll, &Ist::lies(&odoo, melde)?, opt))
+                let e = odoo_abgleich::vergleiche(soll.clone(), &Ist::lies(&odoo, melde)?, opt);
+                Ok((Box::new(e), Box::new(soll), None))
             };
-            Nachricht::Odoo(lauf().map(Box::new).map_err(|e| format!("{e:#}")))
+            Nachricht::Odoo(lauf().map_err(|e| format!("{e:#}")))
+        });
+    }
+    fn schreibe_odoo(&mut self, ctx: &egui::Context, auswahl: Vec<Abweichung>) {
+        let Some(soll) = self.odoo.soll.clone() else { return };
+        let (zugang, opt) = (self.odoo.zugang.clone(), self.odoo.optionen);
+        let stopp = Arc::new(AtomicBool::new(false));
+        self.stopp = Some(stopp.clone());
+        self.im_hintergrund(ctx, move |melde| {
+            let lauf = || -> anyhow::Result<_> {
+                melde("Verbinde mit Odoo …".into());
+                let odoo = Odoo::verbinde(&zugang)?;
+                let (b, e) = odoo_schreiben::schreibe(&odoo, &soll, opt, &auswahl, &stopp, melde)?;
+                Ok((Box::new(e), Box::new(soll), Some(b)))
+            };
+            Nachricht::Odoo(lauf().map_err(|e| format!("{e:#}")))
         });
     }
     fn empfange(&mut self, ctx: &egui::Context) {
@@ -216,23 +246,29 @@ impl App {
                 }
                 Ok(Nachricht::Odoo(r)) => {
                     self.laeuft = None;
+                    self.stopp = None;
                     match r {
-                        Ok(e) => {
+                        Ok((e, soll, bericht)) => {
                             // IDs aus Odoo gelten ab jetzt auch fuer die Excel mit den fehlenden Items
                             if let Some(a) = &mut self.ansicht {
                                 a.stand.nummern.ergaenze(&e.nummern);
                             }
                             self.fehler = e.nummern.merke(&self.ordner).err().map(|e| format!("{e:#}"));
-                            self.odoo.setze(*e);
+                            self.odoo.setze(*e, *soll, bericht);
                             self.odoo.merke(&self.ordner);
                         }
-                        Err(e) => self.fehler = Some(e),
+                        Err(e) => {
+                            // Nach einem Abbruch ist unklar, was noch stimmt: neu vergleichen
+                            self.odoo.ergebnis = None;
+                            self.fehler = Some(e);
+                        }
                     }
                     return;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.laeuft = None;
+                    self.stopp = None;
                     self.fehler = Some("Der Abgleich ist unerwartet abgebrochen.".into());
                     return;
                 }
@@ -339,8 +375,8 @@ impl App {
             }
             Bereich::Sheet => false,
             Bereich::Odoo => {
-                let spiel_da = self.ansicht.is_some();
-                ui.add_enabled_ui(frei, |ui| self.odoo.eingabe(ui, spiel_da));
+                let neue = self.ansicht.as_ref().map(|a| (a.bestaetigt(), a.stand.eintraege.len() - a.stand.anzahl(Offen)));
+                ui.add_enabled_ui(frei, |ui| self.odoo.eingabe(ui, neue));
                 self.odoo.ergebnis.is_some()
             }
         };
@@ -367,6 +403,12 @@ impl App {
             if !frei {
                 ui.spinner();
                 ui.label(&self.status);
+                if let Some(s) = &self.stopp {
+                    let angehalten = s.load(Ordering::Relaxed);
+                    if ui.add_enabled(!angehalten, egui::Button::new(if angehalten { "Hält an …" } else { "Anhalten" })).clicked() {
+                        s.store(true, Ordering::Relaxed);
+                    }
+                }
             } else if let Some(z) = &self.gespeichert {
                 ui.label(format!("Gespeichert: {}", dateiname(z))).on_hover_text(z.display().to_string());
             }
@@ -391,7 +433,11 @@ impl App {
     fn inhalt(&mut self, ui: &mut egui::Ui) {
         let laeuft = self.laeuft.is_some();
         if self.bereich == Bereich::Odoo {
-            return self.odoo.zeige(ui, laeuft);
+            let ctx = ui.ctx().clone();
+            if let Some(auswahl) = self.odoo.zeige(ui, laeuft) {
+                self.schreibe_odoo(&ctx, auswahl);
+            }
+            return;
         }
         if self.bereich == Bereich::Sheet {
             let link = google::kennung(&self.link).ok().filter(|_| self.aus_google).map(|id| format!("https://docs.google.com/spreadsheets/d/{id}/edit"));

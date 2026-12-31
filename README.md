@@ -48,7 +48,7 @@ Vor dem Schreiben prüft das Programm alle External IDs über alle Blätter: dop
 
 ## Abgleich mit Odoo
 
-Liest Kategorien, Tags, Attribute, Varianten und Produkte über die Odoo-Schnittstelle und vergleicht sie mit der Liste. Das Programm ändert nichts in Odoo. Die Excel enthält nur die Abweichungen: ein Blatt „Abweichungen“ mit allen Unterschieden und je ein Blatt mit den Zeilen zum Import.
+Liest Kategorien, Tags, Attribute, Varianten und Produkte über die Odoo-Schnittstelle und vergleicht sie mit der Liste. Der Vergleich selbst ändert nichts in Odoo. Die Excel enthält nur die Abweichungen: ein Blatt „Abweichungen“ mit allen Unterschieden und je ein Blatt mit den Zeilen zum Import.
 
 Gebraucht werden die Adresse und ein API-Schlüssel (in Odoo im eigenen Profil unter „Sicherheit“). Bis Odoo 18 kommen Datenbank und Benutzer dazu. Unter Windows kann der Schlüssel in der Anmeldeinformationsverwaltung gemerkt werden, sonst wird er nirgends gespeichert.
 
@@ -59,7 +59,20 @@ Gebraucht werden die Adresse und ein API-Schlüssel (in Odoo im eigenen Profil u
 | Von Hand klären | lässt sich nicht sicher importieren, z. B. andere External ID oder doppelte Attributzeile |
 | Nur in Odoo | steht in Odoo, aber nicht in der Liste |
 
-Beim Import beachten:
+### Direkt in Odoo schreiben
+
+Alles unter „Fehlt“ und „Falsch“ lässt sich ankreuzen und mit „In Odoo schreiben …“ übertragen, nach einer Rückfrage.
+
+- Was ein Eintrag braucht (Kategorie, Tags, Attribut, Varianten), kommt automatisch mit.
+- Es wird nur angelegt und korrigiert, nie gelöscht. Varianten und Tags, die es nur in Odoo gibt, bleiben erhalten.
+- Vor dem Schreiben liest das Programm Odoo neu. Was sich seit dem Vergleich geändert hat, wird übersprungen.
+- Lehnt Odoo einen Eintrag ab, stehen Name und Grund da, die anderen werden trotzdem geschrieben. „Anhalten“ stoppt nach dem laufenden Schritt.
+- Neue Einträge aus dem Spielvergleich sind nur dabei, wenn sie bestätigt sind. Das lässt sich abwählen.
+- Der Odoo-Benutzer des API-Schlüssels muss Produkte anlegen dürfen. Rückgängig machen geht nicht automatisch, vor größeren Mengen also eine Sicherung machen.
+
+### Excel importieren
+
+Beim Import der Excel beachten:
 
 - Reihenfolge wie im Blatt „Hinweise“.
 - Alle Spalten müssen zugeordnet sein, vor allem jede „External ID“.
@@ -128,8 +141,9 @@ Alles Inhaltliche steht in `src/regeln.rs`: welche Item-Typen zählen, Kategorie
 | `src/ids.rs` | External IDs prüfen und anpassen |
 | `src/plan.rs` | was ins Google Sheet geschrieben wird |
 | `src/sheet.rs`, `src/sheet.gs` | Schreiben ins Google Sheet, Skript dafür |
-| `src/odoo.rs` | Odoo lesen (JSON-2 ab Version 19, sonst JSON-RPC) |
+| `src/odoo.rs` | Zugriff auf Odoo (JSON-2 ab Version 19, sonst JSON-RPC) |
 | `src/odoo_abgleich.rs` | Liste mit Odoo vergleichen, Excel mit den Abweichungen |
+| `src/odoo_schreiben.rs` | ausgewählte Abweichungen in Odoo schreiben |
 | `src/schluessel.rs` | API-Schlüssel in Windows merken |
 | `src/main.rs`, `src/gui/` | Fenster |
 | `src/bin/cli.rs` | Kommandozeile |

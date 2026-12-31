@@ -35,7 +35,7 @@ impl Art {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Abweichung {
     pub art: Art,
     /// Blatt der Liste
@@ -56,6 +56,7 @@ pub struct Optionen {
 
 // ---------------------------------------------------------------- Soll: die Liste
 
+#[derive(Clone)]
 struct SollProdukt {
     name: String,
     id: String,
@@ -67,6 +68,7 @@ struct SollProdukt {
     werte: Vec<String>,
     zeile: Zeile,
 }
+#[derive(Clone)]
 struct SollWert {
     name: String,
     id: String,
@@ -74,6 +76,7 @@ struct SollWert {
     /// ab Spalte I
     rest: Vec<Data>,
 }
+#[derive(Clone)]
 struct SollAttribut {
     id: String,
     neu: bool,
@@ -81,6 +84,7 @@ struct SollAttribut {
     einstellungen: Vec<Data>,
     werte: Vec<SollWert>,
 }
+#[derive(Clone)]
 pub struct Soll {
     produkte: Vec<SollProdukt>,
     attribute: IndexMap<String, SollAttribut>,
@@ -90,10 +94,10 @@ pub struct Soll {
     koepfe: HashMap<&'static str, Vec<String>>,
     pub mit_spielabgleich: bool,
 }
-const ECOMMERCE: &str = WEITERE[0];
-const TAGS: &str = WEITERE[1];
+pub(crate) const ECOMMERCE: &str = WEITERE[0];
+pub(crate) const TAGS: &str = WEITERE[1];
 
-fn feld(z: &Zeile, i: usize) -> String {
+pub(crate) fn feld(z: &Zeile, i: usize) -> String {
     z.get(i).map(text).unwrap_or_default().trim().to_owned()
 }
 fn ids(t: &str) -> Vec<String> {
@@ -328,19 +332,19 @@ impl Ist {
 
 pub struct OdooErgebnis {
     pub abweichungen: Vec<Abweichung>,
-    kategorien: Vec<Zeile>,
-    ecommerce: Vec<Zeile>,
-    tags: Vec<Zeile>,
-    attribute: Vec<Zeile>,
-    produkte: Vec<Zeile>,
+    pub(crate) kategorien: Vec<Zeile>,
+    pub(crate) ecommerce: Vec<Zeile>,
+    pub(crate) tags: Vec<Zeile>,
+    pub(crate) attribute: Vec<Zeile>,
+    pub(crate) produkte: Vec<Zeile>,
     /// Vorhandene Produkte, nur die Spalten, die sich aendern duerfen. Ohne Attributspalten, denn leere Zellen
     /// dort loeschen in Odoo die Varianten.
-    korrektur_kopf: Vec<String>,
-    korrekturen: Vec<Zeile>,
+    pub(crate) korrektur_kopf: Vec<String>,
+    pub(crate) korrekturen: Vec<Zeile>,
     /// Varianten vorhandener Produkte
     ergaenzung_kopf: Vec<String>,
-    ergaenzungen: Vec<Zeile>,
-    koepfe: HashMap<&'static str, Vec<String>>,
+    pub(crate) ergaenzungen: Vec<Zeile>,
+    pub(crate) koepfe: HashMap<&'static str, Vec<String>>,
     pub warnungen: Vec<String>,
     pub version: String,
     pub sprache: String,
@@ -349,6 +353,10 @@ pub struct OdooErgebnis {
     pub mit_spielabgleich: bool,
     /// IDs der Eintraege, die noch nicht in der Liste stehen
     pub nummern: Nummern,
+    /// Kategoriepfad -> Datensatz in Odoo
+    pub(crate) kategorie_satz: HashMap<String, i64>,
+    /// Attributname -> Datensatz in Odoo
+    pub(crate) attribut_satz: HashMap<String, i64>,
 }
 
 /// Der Benutzer hat die Produkte in Odoo meist unter "All" einsortiert, je nach Version steht das im Namen
@@ -754,7 +762,7 @@ struct Aenderung {
     tags: Vec<String>,
     tags_neu: bool,
 }
-fn tagliste(t: &str) -> Vec<String> {
+pub(crate) fn tagliste(t: &str) -> Vec<String> {
     t.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect()
 }
 
@@ -809,10 +817,16 @@ pub fn vergleiche(mut soll: Soll, ist: &Ist, opt: Optionen) -> OdooErgebnis {
     if ist.ecommerce.is_none() && !soll.ecommerce.is_empty() {
         warnungen.push("Die eCommerce-Kategorien sind in Odoo nicht lesbar (App nicht installiert oder kein Recht) und wurden nicht verglichen.".to_owned());
     }
+    let kategorie_satz = ist.kategorien.saetze.iter().rev().map(|(i, s)| (ohne_all(&t(s, "complete_name")).to_owned(), *i)).collect();
+    // auch unter dem Namen in Odoo, falls der abweicht
+    let mut attribut_satz = v.attribut_satz.clone();
+    for i in v.attribut_satz.values() {
+        attribut_satz.entry(ist.attribute.name(*i)).or_insert(*i);
+    }
     let mut abweichungen = v.a;
     abweichungen.sort_by_key(|a| a.art);
     OdooErgebnis {
-        abweichungen, kategorien, ecommerce, tags, attribute, produkte, korrektur_kopf, korrekturen, ergaenzung_kopf, ergaenzungen, koepfe: soll.koepfe.clone(), warnungen,
+        kategorie_satz, attribut_satz, abweichungen, kategorien, ecommerce, tags, attribute, produkte, korrektur_kopf, korrekturen, ergaenzung_kopf, ergaenzungen, koepfe: soll.koepfe.clone(), warnungen,
         version: ist.version.clone(), sprache: ist.sprache.clone(), produkte_liste: soll.produkte.len(), produkte_odoo: ist.produkte.saetze.len(), mit_spielabgleich: soll.mit_spielabgleich, nummern: Nummern { odoo: hoechste_ids(ist), ..soll.nummern() },
     }
 }
@@ -967,6 +981,25 @@ mod tests {
         let z: Vec<String> = e.ergaenzungen[0].iter().map(text).collect();
         assert_eq!(z[1..], ["productid000001", "30", "Calva Helmet", "variantID0000001,__export__.wert_21,variantID0000002"]);
         assert!(e.korrekturen.is_empty() && e.produkte.is_empty());
+    }
+    #[test]
+    fn schreibauftrag_nimmt_voraussetzungen_mit() {
+        // neues Produkt mit neuer Variante eines vorhandenen Attributs, daneben ein vorhandenes mit derselben Luecke
+        let p = [produkt("Calva Helmet", "productid000001", "Calva Helmet", &["variantID0000001", "variantID0000002"], false), produkt("Nova Helmet", "productid000009", "Calva Helmet", &["variantID0000002"], false)];
+        let e = vergleiche(soll(p.into(), &[("Default", "variantID0000001", false), ("Tan", "variantID0000002", false), ("Red", "variantID0000003", false)]), &ist(), Optionen::default());
+        let nova = e.abweichungen.iter().position(|a| a.name == "Nova Helmet").unwrap();
+        let schritte = e.auftrag(&[nova].into());
+        assert_eq!(schritte.iter().map(|s| (s.modell, s.saetze.len())).collect::<Vec<_>>(), [("product.attribute.value", 1), ("product.template", 1)]);
+        let wert = |i: usize, f: &str| schritte[i].saetze[0].werte.iter().find(|w| w.0 == f).map(|w| w.1.clone());
+        assert_eq!((wert(0, "id"), wert(0, "attribute_id/.id")), (Some("variantID0000002".into()), Some("10".into())));
+        assert_eq!((wert(1, "categ_id/.id"), wert(1, "attribute_line_ids/attribute_id/.id")), (Some("5".into()), Some("10".into())));
+        // leere Felder wuerden in Odoo etwas loeschen
+        let alle: std::collections::BTreeSet<usize> = (0..e.abweichungen.len()).collect();
+        assert!(e.auftrag(&alle).iter().flat_map(|s| &s.saetze).flat_map(|s| &s.werte).all(|w| !w.1.is_empty()));
+        // vorhandene Produkte behalten, was nur in Odoo steht
+        let linien = e.auftrag(&alle).pop().unwrap();
+        assert!(linien.saetze[0].werte.contains(&("attribute_line_ids/value_ids/id", "variantID0000001,__export__.wert_21,variantID0000002".into())));
+        assert_eq!(e.schreibbare().iter().zip(&e.abweichungen).filter(|(s, a)| **s && matches!(a.art, Art::VonHand | Art::NurOdoo)).count(), 0);
     }
     #[test]
     fn archivierte_zaehlen_nicht_mit() {

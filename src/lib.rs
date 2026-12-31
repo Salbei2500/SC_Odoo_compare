@@ -10,6 +10,7 @@ pub mod namen;
 pub mod nummern;
 pub mod odoo;
 pub mod odoo_abgleich;
+pub mod odoo_schreiben;
 pub mod plan;
 pub mod regeln;
 pub mod schluessel;

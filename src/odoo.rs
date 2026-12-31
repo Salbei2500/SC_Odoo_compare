@@ -1,4 +1,5 @@
-//! Lesender Zugriff auf Odoo: JSON-2 ab Odoo 19, JSON-RPC fuer aeltere Versionen. Es wird nie etwas geschrieben.
+//! Zugriff auf Odoo: JSON-2 ab Odoo 19, JSON-RPC fuer aeltere Versionen.
+//! Geschrieben wird nur mit `importiere`, alles andere liest.
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -52,6 +53,7 @@ pub fn adresse(url: &str) -> Result<String> {
 }
 
 const LESEND: [&str; 5] = ["search_read", "search_count", "fields_get", "context_get", "get_external_id"];
+const IMPORT: &str = "load";
 const SEITE: usize = 2000;
 
 impl Odoo {
@@ -108,7 +110,7 @@ impl Odoo {
         Ok(v.get_mut("result").map(Value::take).unwrap_or(Value::Null))
     }
     fn ruf(&self, modell: &str, methode: &str, mut args: Value) -> Result<Value> {
-        assert!(LESEND.contains(&methode), "nur lesende Aufrufe");
+        assert!(LESEND.contains(&methode) || methode == IMPORT, "Aufruf nicht vorgesehen");
         if args.get("context").is_none() && self.kontext.as_object().is_some_and(|k| !k.is_empty()) {
             args["context"] = self.kontext.clone();
         }
@@ -119,11 +121,22 @@ impl Odoo {
                 self.rpc("object", "execute_kw", json!([z.datenbank, uid, z.schluessel, modell, methode, ids, args]))
             }
             Weg::Json2 => {
-                let mut r = self.agent.post(format!("{}/json/2/{modell}/{methode}", self.zugang.url)).header("User-Agent", "sc-abgleich").header("Authorization", format!("bearer {}", self.zugang.schluessel));
-                if !self.zugang.datenbank.is_empty() {
-                    r = r.header("X-Odoo-Database", &self.zugang.datenbank);
+                let sende = || {
+                    let mut r = self.agent.post(format!("{}/json/2/{modell}/{methode}", self.zugang.url)).header("User-Agent", "sc-abgleich").header("Authorization", format!("bearer {}", self.zugang.schluessel));
+                    if !self.zugang.datenbank.is_empty() {
+                        r = r.header("X-Odoo-Database", &self.zugang.datenbank);
+                    }
+                    r.send_json(&args).context("Odoo antwortet nicht")
+                };
+                let mut a = sende()?;
+                // "Zu viele Anfragen": der Aufruf wurde nicht ausgefuehrt, kurz warten und wiederholen
+                for pause in [2, 5, 15, 30] {
+                    if a.status() != 429 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(pause));
+                    a = sende()?;
                 }
-                let a = r.send_json(args).context("Odoo antwortet nicht")?;
                 let status = a.status().as_u16();
                 let koerper = a.into_body().into_with_config().limit(500 << 20).read_to_vec().context("Die Antwort von Odoo ist abgebrochen")?;
                 let v: Option<Value> = serde_json::from_slice(&koerper).ok();
@@ -136,6 +149,22 @@ impl Odoo {
                 }
             }
         }
+    }
+    /// Datensaetze anlegen oder aendern, erkannt an der External ID. Entweder klappen alle oder keiner.
+    /// Rueckgabe: None = geschrieben, sonst die Fehlermeldung. Err: Verbindung oder Rechte, weitermachen ist zwecklos.
+    pub fn importiere(&self, modell: &str, felder: &[&str], zeilen: &[Vec<&str>]) -> Result<Option<String>> {
+        // Ohne "active_test": archivierte Eintraege duerfen beim Zuordnen ueber den Namen nicht mitspielen
+        let kontext = json!({ "lang": self.sprache(), "import_file": true });
+        let r = match self.ruf(modell, IMPORT, json!({ "fields": felder, "data": zeilen, "context": kontext })) {
+            Ok(r) => r,
+            Err(e) if e.to_string().starts_with(FEHLER) => return Ok(Some(e.to_string().trim_start_matches(FEHLER).trim_start_matches(": ").to_owned())),
+            Err(e) => return Err(e),
+        };
+        if r.get("ids").and_then(Value::as_array).is_some_and(|i| i.len() == zeilen.len()) {
+            return Ok(None);
+        }
+        let texte: Vec<&str> = r.get("messages").and_then(Value::as_array).into_iter().flatten().filter_map(|m| m.get("message")?.as_str()).take(3).collect();
+        Ok(Some(if texte.is_empty() { "Odoo hat den Datensatz ohne Begründung abgelehnt".into() } else { texte.join(" ").replace('\n', " ") }))
     }
     pub fn sprache(&self) -> String {
         self.kontext["lang"].as_str().unwrap_or("en_US").to_owned()
@@ -203,6 +232,7 @@ impl Odoo {
     }
 }
 
+const FEHLER: &str = "Odoo meldet einen Fehler";
 const KEIN_RECHT: &str = "Dem Odoo-Benutzer fehlt ein Zugriffsrecht";
 fn fehlertext(v: &Value) -> String {
     let t = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
@@ -212,7 +242,7 @@ fn fehlertext(v: &Value) -> String {
     } else if name.ends_with("AccessDenied") {
         "Anmeldung abgelehnt. Bitte Benutzer und API-Schlüssel prüfen".into()
     } else {
-        format!("Odoo meldet einen Fehler: {}", if text.is_empty() { name } else { text })
+        format!("{FEHLER}: {}", if text.is_empty() { name } else { text })
     }
 }
 
