@@ -118,6 +118,9 @@ impl OdooAnsicht {
             return None;
         };
         ui.label(format!("Odoo {}: {} Produkte. Deine Liste{}: {} Produkte.", e.version, e.produkte_odoo, if e.mit_spielabgleich { " samt neuen Einträgen" } else { "" }, e.produkte_liste));
+        if e.archiviert > 0 {
+            ui.weak(format!("{} Einträge deiner Liste sind in Odoo archiviert und werden übergangen.", e.archiviert));
+        }
         for w in &e.warnungen {
             ui.colored_label(ui.visuals().warn_fg_color, w);
         }

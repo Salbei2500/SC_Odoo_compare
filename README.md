@@ -59,6 +59,8 @@ Gebraucht werden die Adresse und ein API-Schlüssel (in Odoo im eigenen Profil u
 | Von Hand klären | lässt sich nicht sicher importieren, z. B. andere External ID oder doppelte Attributzeile |
 | Nur in Odoo | steht in Odoo, aber nicht in der Liste |
 
+Was in Odoo archiviert ist, wird übergangen. Gemeldet wird es nur, wenn daneben ein sichtbarer Eintrag mit demselben Namen steht und die External ID der Liste am archivierten hängt.
+
 ### Direkt in Odoo schreiben
 
 Alles unter „Fehlt“ und „Falsch“ lässt sich ankreuzen und mit „In Odoo schreiben …“ übertragen, nach einer Rückfrage.

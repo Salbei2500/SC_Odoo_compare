@@ -66,6 +66,8 @@ struct SollProdukt {
     /// Schluessel in Soll::attribute, leer = ohne Varianten
     attribut: String,
     werte: Vec<String>,
+    /// Das Attribut ist in Odoo archiviert: Varianten nicht vergleichen
+    ohne_varianten: bool,
     zeile: Zeile,
 }
 #[derive(Clone)]
@@ -113,7 +115,7 @@ impl Soll {
             z[0] = Data::String(sauber(&feld(&z, 0)));
             z[1] = Data::String(feld(&z, 1));
             z[12] = leer_oder(&attribut);
-            SollProdukt { name: feld(&z, 0), id: feld(&z, 1), kategorie: feld(&z, 2), neu, attribut, werte, zeile: z }
+            SollProdukt { name: feld(&z, 0), id: feld(&z, 1), kategorie: feld(&z, 2), neu, attribut, werte, ohne_varianten: false, zeile: z }
         };
         let mut produkte: Vec<SollProdukt> = liste.produkte.iter().map(|p| produkt(&p.zeile, false)).collect();
         let mut attribute: IndexMap<String, SollAttribut> = IndexMap::new();
@@ -181,7 +183,7 @@ impl Soll {
             if a.neu {
                 if let Some(e) = satz.and_then(|i| ist.attribute.ext(i)) {
                     a.id = e.to_owned();
-                } else if ist.attribute.id(&a.id).is_some() {
+                } else if ist.attribute.id(&a.id).is_some_and(|i| !ist.attribute.archiviert_als(i, name)) {
                     a.id = frei(&mut a_max, "attributeID", 7);
                 }
             } else {
@@ -191,7 +193,7 @@ impl Soll {
                 let da = satz.and_then(|_| werte.get(&(satz, w.name.clone()))).and_then(|i| ist.werte.ext(*i));
                 let id = match da {
                     Some(e) => e.to_owned(),
-                    None if ist.werte.id(&w.id).is_some() => frei(&mut w_max, "variantID", 7),
+                    None if ist.werte.id(&w.id).is_some_and(|i| !ist.werte.archiviert_als(i, &w.name)) => frei(&mut w_max, "variantID", 7),
                     None => continue,
                 };
                 if id != w.id {
@@ -212,11 +214,58 @@ impl Soll {
             let da = nach_name.get(&p.name).into_iter().flatten().find(|i| ist.kategorie(&ist.produkte.saetze[*i]) == p.kategorie).and_then(|i| ist.produkte.ext(*i));
             if let Some(e) = da {
                 p.id = e.to_owned();
-            } else if ist.produkte.id(&p.id).is_some() {
+            } else if ist.produkte.id(&p.id).is_some_and(|i| !ist.produkte.archiviert_als(i, &p.name)) {
                 p.id = frei(&mut p_max, "productid", 6);
             }
             p.zeile[1] = Data::String(p.id.clone());
         }
+    }
+    /// Was in Odoo archiviert ist, spielt beim Vergleich keine Rolle, weder als fehlend noch als falsch.
+    /// Ausnahme: Es gibt daneben einen sichtbaren Eintrag mit demselben Namen, dann geht es um den.
+    /// Rueckgabe: so viele Eintraege der Liste fallen weg
+    fn ohne_archivierte(&mut self, ist: &Ist) -> usize {
+        let vorher = self.produkte.len() + self.attribute.len() + self.attribute.values().map(|a| a.werte.len()).sum::<usize>();
+        let archiviert = |tab: &Tabelle, id: &str| tab.id(id).is_some_and(|i| !aktiv(&tab.saetze[&i]));
+        let nach_name = ist.attribute.nach_name();
+        let sichtbar: HashSet<(Option<i64>, String)> = ist.werte.saetze.values().filter(|s| aktiv(s)).map(|s| (m2o(s, "attribute_id"), t(s, "name").trim().to_owned())).collect();
+        let mut attribute_weg: HashSet<String> = HashSet::new();
+        let mut werte_weg: HashSet<String> = HashSet::new();
+        self.attribute.retain(|name, a| {
+            let zwilling = nach_name.get(name).map(|l| l[0]);
+            let weg = archiviert(&ist.attribute, &a.id);
+            if weg && zwilling.is_none() {
+                attribute_weg.insert(name.clone());
+                return false;
+            }
+            let satz = if weg { zwilling } else { ist.attribute.id(&a.id).or(zwilling) };
+            a.werte.retain(|w| {
+                let weg = ist.werte.id(&w.id).is_some_and(|i| ist.wert_archiviert(i)) && !sichtbar.contains(&(satz, w.name.clone()));
+                if weg {
+                    werte_weg.insert(w.id.clone());
+                }
+                !weg
+            });
+            true
+        });
+        let nach_name = ist.produkte.nach_name();
+        let mut anzahl: HashMap<String, usize> = HashMap::new();
+        for p in &self.produkte {
+            *anzahl.entry(p.id.clone()).or_default() += 1;
+        }
+        self.produkte.retain_mut(|p| {
+            if attribute_weg.contains(&p.attribut) {
+                p.ohne_varianten = true;
+                p.attribut.clear();
+                p.werte.clear();
+                (p.zeile[12], p.zeile[13]) = (Data::Empty, Data::Empty);
+            }
+            p.werte.retain(|w| !werte_weg.contains(w));
+            let zwilling = || nach_name.get(&p.name).into_iter().flatten().any(|i| ist.kategorie(&ist.produkte.saetze[i]) == p.kategorie);
+            // Bei doppelt vergebener ID ist nur das gleichnamige gemeint
+            let gemeint = ist.produkte.id(&p.id).is_some_and(|i| ist.produkte.archiviert_als(i, &p.name)) || (archiviert(&ist.produkte, &p.id) && anzahl[&p.id] == 1 && !p.neu);
+            !gemeint || zwilling()
+        });
+        vorher - (self.produkte.len() + self.attribute.len() + self.attribute.values().map(|a| a.werte.len()).sum::<usize>())
     }
     /// IDs der neuen Eintraege, damit sie beim naechsten Mal gleich bleiben
     fn nummern(&self) -> Nummern {
@@ -278,6 +327,10 @@ impl Tabelle {
     fn name(&self, id: i64) -> String {
         self.saetze.get(&id).map(|s| t(s, "name")).unwrap_or_default()
     }
+    /// Archiviert und unter diesem Namen bekannt
+    fn archiviert_als(&self, id: i64, name: &str) -> bool {
+        !aktiv(&self.saetze[&id]) && sauber(&self.name(id)) == name
+    }
     /// Nur aktive Eintraege
     fn nach_name(&self) -> HashMap<String, Vec<i64>> {
         let mut m: HashMap<String, Vec<i64>> = HashMap::new();
@@ -322,6 +375,11 @@ impl Ist {
         let produkte = Tabelle::lies(o, "product.template", &["name", "active", "categ_id", "product_tag_ids", "list_price", "is_published", "is_storable"], true)?;
         Ok(Self { produkte, attribute, werte, linien, kategorien, ecommerce, tags, auswahl, version: o.version.clone(), sprache: o.sprache() })
     }
+    /// Eine Variante ist auch dann unsichtbar, wenn ihr Attribut archiviert ist
+    fn wert_archiviert(&self, id: i64) -> bool {
+        let s = &self.werte.saetze[&id];
+        !aktiv(s) || m2o(s, "attribute_id").and_then(|a| self.attribute.saetze.get(&a)).is_some_and(|a| !aktiv(a))
+    }
     /// Kategorie eines Produkts, wie sie in der Liste steht
     fn kategorie(&self, s: &Satz) -> String {
         m2o(s, "categ_id").and_then(|k| self.kategorien.saetze.get(&k)).map(|k| ohne_all(&t(k, "complete_name")).to_owned()).unwrap_or_default()
@@ -350,6 +408,8 @@ pub struct OdooErgebnis {
     pub sprache: String,
     pub produkte_liste: usize,
     pub produkte_odoo: usize,
+    /// Eintraege der Liste, die in Odoo archiviert sind und deshalb nicht verglichen wurden
+    pub archiviert: usize,
     pub mit_spielabgleich: bool,
     /// IDs der Eintraege, die noch nicht in der Liste stehen
     pub nummern: Nummern,
@@ -367,6 +427,7 @@ fn ids_unserer(e: &str, muster: &regex::Regex) -> bool {
     muster.is_match(e)
 }
 const EIGENE_ID: &str = "Die External ID in Odoo weicht ab. Trag die ID aus Odoo in deine Liste ein, sonst legt der Import das Ganze doppelt an";
+const AM_ARCHIVIERTEN: &str = "Deine External ID gehört in Odoo zu einem archivierten Eintrag. Sichtbar ist ein anderer mit demselben Namen: Trag dessen ID in deine Liste ein";
 const KEINE_ID: &str = "In Odoo von Hand angelegt, ohne External ID. Exportiere den Eintrag einmal aus Odoo (mit „kompatibel für Import“) und trag die ID in deine Liste ein";
 
 struct Vergleich<'a> {
@@ -468,16 +529,11 @@ impl Vergleich<'_> {
             // Zeilen, die in die Excel muessen: Wert und seine Einstellungen
             let mut aus: Vec<Vec<Data>> = vec![];
             let mut satz = ist.attribute.id(&a.id);
-            if let Some(i) = satz.filter(|i| !aktiv(&ist.attribute.saetze[i])) {
-                // Ein sichtbares Attribut mit dem Namen geht vor: das ist es, was Produkte und Import benutzen
-                let sichtbar = nach_name.get(name).map(|l| l[0]);
-                let (odoo, hinweis) = match sichtbar {
-                    Some(s) => (format!("archiviert (Datenbank-ID {i}), sichtbar ist Datenbank-ID {s} mit External ID „{}“", ist.attribute.ext(s).unwrap_or("")), "Deine External ID hängt in Odoo an einem archivierten Attribut, sichtbar ist ein anderes mit demselben Namen. Trag die External ID des sichtbaren in deine Liste ein"),
-                    None => ("archiviert".to_owned(), "Das Attribut ist in Odoo archiviert. Bitte dort wiederherstellen"),
-                };
-                self.melde(Art::VonHand, ATTRIBUTE, name, &a.id, "Archiviert", &a.id, odoo, hinweis);
+            if satz.is_some_and(|i| !aktiv(&ist.attribute.saetze[&i])) {
+                satz = nach_name.get(name).map(|l| l[0]);
+                let odoo = satz.and_then(|i| ist.attribute.ext(i)).unwrap_or("").to_owned();
+                self.melde(Art::VonHand, ATTRIBUTE, name, &a.id, "External ID", &a.id, odoo, AM_ARCHIVIERTEN);
                 self.attribut_unklar.insert(name.clone());
-                satz = sichtbar.or(satz);
             }
             let mut kopf_noetig = false;
             if satz.is_none() {
@@ -513,7 +569,7 @@ impl Vergleich<'_> {
             for w in &a.werte {
                 let zeige = format!("{name}: {}", w.name);
                 let wert = |rest: Vec<Data>| [vec![Data::String(w.name.clone()), leer_oder(&w.id)], rest].concat();
-                if let Some(i) = ist.werte.id(&w.id).filter(|_| !w.id.is_empty()) {
+                if let Some(i) = ist.werte.id(&w.id).filter(|i| !w.id.is_empty() && !ist.wert_archiviert(*i)) {
                     in_odoo.retain(|x| *x != i);
                     self.wert_satz.insert(w.id.clone(), i);
                     self.wert_id.insert(w.id.clone(), Some(w.id.clone()));
@@ -526,9 +582,6 @@ impl Vergleich<'_> {
                         let preis = s.get("default_extra_price").and_then(Value::as_f64).unwrap_or(0.0);
                         self.melde(Art::Falsch, ATTRIBUTE, &zeige, &w.id, "Values / Value", &w.name, format!("„{}“", t(s, "name")), "");
                         aus.push(wert(vec![Data::Float(preis)]));
-                    }
-                    if !aktiv(s) {
-                        self.melde(Art::VonHand, ATTRIBUTE, &zeige, &w.id, "Archiviert", "", "archiviert", "Die Variante ist in Odoo archiviert und dadurch nicht sichtbar");
                     }
                 } else if let Some(i) = in_odoo.iter().copied().find(|i| aktiv(&ist.werte.saetze[i]) && ist.werte.name(*i).trim() == w.name) {
                     in_odoo.retain(|x| *x != i);
@@ -638,7 +691,7 @@ impl Vergleich<'_> {
                     self.melde(Art::VonHand, PRODUCTS, &p.name, &p.id, "External ID", &p.id, odoo, hinweis);
                     continue;
                 }
-                let hinweis = if stimmt { String::new() } else { "Attribut oder Varianten sind in Odoo oder in der Liste noch unklar, deshalb ohne Varianten ausgegeben. Bitte erst das klären".into() };
+                let hinweis = if p.ohne_varianten { "Das Attribut ist in Odoo archiviert, deshalb ohne Varianten".into() } else if stimmt { String::new() } else { "Attribut oder Varianten sind in Odoo oder in der Liste noch unklar, deshalb ohne Varianten ausgegeben. Bitte erst das klären".into() };
                 self.melde(Art::Fehlt, PRODUCTS, &p.name, &p.id, "", &p.name, "", hinweis);
                 let mut z = p.zeile.clone();
                 if stimmt {
@@ -650,6 +703,12 @@ impl Vergleich<'_> {
                 continue;
             };
             let s = &ist.produkte.saetze[&satz];
+            if !aktiv(s) {
+                let zwilling = nach_name.get(&p.name).and_then(|l| l.iter().find(|i| kategorie_von(&ist.produkte.saetze[*i]) == p.kategorie));
+                let odoo = zwilling.and_then(|z| ist.produkte.ext(*z)).unwrap_or("").to_owned();
+                self.melde(Art::VonHand, PRODUCTS, &p.name, &p.id, "External ID", &p.id, odoo, AM_ARCHIVIERTEN);
+                continue;
+            }
             let mut noetig = false;
             let mut falsch = |v: &mut Self, feld, liste: &str, odoo: String, hinweis: &str| {
                 v.melde(Art::Falsch, PRODUCTS, &p.name, &p.id, feld, liste, odoo, hinweis);
@@ -683,16 +742,12 @@ impl Vergleich<'_> {
                     }
                 }
             }
-            if !aktiv(s) {
-                let zwilling = nach_name.get(&p.name).and_then(|l| l.iter().find(|i| kategorie_von(&ist.produkte.saetze[*i]) == p.kategorie));
-                let hinweis = match zwilling {
-                    Some(z) => format!("Deine External ID hängt an einem archivierten Produkt. Sichtbar ist ein anderes mit demselben Namen (External ID „{}“), trag dessen ID in deine Liste ein", ist.produkte.ext(*z).unwrap_or("")),
-                    None => "Das Produkt ist in Odoo archiviert und dadurch nicht sichtbar".into(),
-                };
-                self.melde(Art::VonHand, PRODUCTS, &p.name, &p.id, "Archiviert", "", "archiviert", hinweis);
-            }
             // ---- Attribut und Varianten
-            let vorhanden = linien.get(&satz).cloned().unwrap_or_default();
+            let mut vorhanden = linien.get(&satz).cloned().unwrap_or_default();
+            vorhanden.retain(|l| m2o(&ist.linien.saetze[l], "attribute_id").and_then(|a| ist.attribute.saetze.get(&a)).is_none_or(aktiv));
+            if p.ohne_varianten {
+                vorhanden.clear();
+            }
             let attribut = self.attribut_satz.get(&p.attribut).copied();
             let passend: Vec<i64> = vorhanden.iter().copied().filter(|l| attribut.is_some() && m2o(&ist.linien.saetze[l], "attribute_id") == attribut).collect();
             let namen = |v: &Self, l: &[String]| l.iter().map(|w| v.wertname(w)).collect::<Vec<_>>().join(", ");
@@ -708,7 +763,7 @@ impl Vergleich<'_> {
             } else if let Some(l) = passend.first() {
                 let odoo_werte = m2m(&ist.linien.saetze[l], "value_ids");
                 let fehlt: Vec<String> = p.werte.iter().filter(|w| self.wert_satz.get(*w).is_none_or(|i| !odoo_werte.contains(i))).cloned().collect();
-                let zuviel: Vec<i64> = odoo_werte.iter().copied().filter(|i| !p.werte.iter().any(|w| self.wert_satz.get(w) == Some(i))).collect();
+                let zuviel: Vec<i64> = odoo_werte.iter().copied().filter(|i| ist.werte.saetze.get(i).is_none_or(aktiv) && !p.werte.iter().any(|w| self.wert_satz.get(w) == Some(i))).collect();
                 let alt: Option<Vec<String>> = odoo_werte.iter().map(|i| ist.werte.ext(*i).map(str::to_owned)).collect();
                 if !zuviel.is_empty() {
                     let zuviel = zuviel.iter().map(|i| ist.werte.name(*i)).collect::<Vec<_>>().join(", ");
@@ -780,6 +835,8 @@ fn hoechste_ids(ist: &Ist) -> std::collections::BTreeMap<String, u64> {
 
 pub fn vergleiche(mut soll: Soll, ist: &Ist, opt: Optionen) -> OdooErgebnis {
     soll.gleiche_ids(ist);
+    let nummern = Nummern { odoo: hoechste_ids(ist), ..soll.nummern() };
+    let archiviert = soll.ohne_archivierte(ist);
     let soll = &soll;
     let mut v = Vergleich { soll, ist, a: vec![], wert_id: HashMap::new(), wert_satz: HashMap::new(), attribut_satz: HashMap::new(), attribut_unklar: HashSet::new() };
     let (kategorien, ecommerce, tags) = (v.kategorien(), v.ecommerce(), v.tags());
@@ -827,7 +884,7 @@ pub fn vergleiche(mut soll: Soll, ist: &Ist, opt: Optionen) -> OdooErgebnis {
     abweichungen.sort_by_key(|a| a.art);
     OdooErgebnis {
         kategorie_satz, attribut_satz, abweichungen, kategorien, ecommerce, tags, attribute, produkte, korrektur_kopf, korrekturen, ergaenzung_kopf, ergaenzungen, koepfe: soll.koepfe.clone(), warnungen,
-        version: ist.version.clone(), sprache: ist.sprache.clone(), produkte_liste: soll.produkte.len(), produkte_odoo: ist.produkte.saetze.len(), mit_spielabgleich: soll.mit_spielabgleich, nummern: Nummern { odoo: hoechste_ids(ist), ..soll.nummern() },
+        version: ist.version.clone(), sprache: ist.sprache.clone(), produkte_liste: soll.produkte.len(), produkte_odoo: ist.produkte.saetze.values().filter(|s| aktiv(s)).count(), mit_spielabgleich: soll.mit_spielabgleich, nummern, archiviert,
     }
 }
 
@@ -840,7 +897,7 @@ impl OdooErgebnis {
         let t = |t: &str| (t.to_owned(), None);
         let mut h = vec![t("Abgleich der Liste mit Odoo"), t("")];
         h.extend(Art::ALLE.map(|a| z(a.name(), self.anzahl(a))));
-        h.extend([z("Produkte in der Liste", self.produkte_liste), z("Produkte in Odoo", self.produkte_odoo), t("")]);
+        h.extend([z("Produkte in der Liste", self.produkte_liste), z("Produkte in Odoo", self.produkte_odoo), z("In Odoo archiviert, nicht verglichen", self.archiviert), t("")]);
         if self.mit_spielabgleich {
             h.push(t("Verglichen wurde deine Liste samt den neuen Einträgen aus dem Vergleich mit dem Spiel."));
         }
@@ -964,7 +1021,7 @@ mod tests {
         for (i, t) in [(0, name), (1, id), (2, "Armor / Helmet"), (12, attribut)] {
             zeile[i] = leer_oder(t);
         }
-        SollProdukt { name: name.into(), id: id.into(), kategorie: "Armor / Helmet".into(), neu, attribut: attribut.into(), werte: werte.iter().map(|w| w.to_string()).collect(), zeile }
+        SollProdukt { name: name.into(), id: id.into(), kategorie: "Armor / Helmet".into(), neu, attribut: attribut.into(), werte: werte.iter().map(|w| w.to_string()).collect(), ohne_varianten: false, zeile }
     }
     fn soll(produkte: Vec<SollProdukt>, werte: &[(&str, &str, bool)]) -> Soll {
         let werte = werte.iter().map(|(n, i, neu)| SollWert { name: n.to_string(), id: i.to_string(), neu: *neu, rest: vec![] }).collect();
@@ -1002,6 +1059,39 @@ mod tests {
         assert_eq!(e.schreibbare().iter().zip(&e.abweichungen).filter(|(s, a)| **s && matches!(a.art, Art::VonHand | Art::NurOdoo)).count(), 0);
     }
     #[test]
+    fn archivierte_werden_uebergangen() {
+        let p = || vec![produkt("Calva anders", "productid000001", "Calva Helmet", &["variantID0000001", "variantID0000002"], false)];
+        let werte = [("Default", "variantID0000001", false), ("Tan", "variantID0000002", false)];
+        let archiviere = |tab: &mut Tabelle, id: i64| {
+            tab.saetze.get_mut(&id).unwrap().insert("active".into(), json!(false));
+        };
+        let fertig = |i: &Ist| vergleiche(soll(p(), &werte), i, Optionen::default());
+        assert_eq!(fertig(&ist()).anzahl(Art::Falsch), 2);
+        // Produkt archiviert: Name und Varianten egal. Die fehlende Variante im Attribut bleibt
+        let mut i = ist();
+        archiviere(&mut i.produkte, 1);
+        let e = fertig(&i);
+        assert_eq!((e.abweichungen.iter().filter(|a| a.name.starts_with("Calva anders")).count(), e.anzahl(Art::Fehlt), e.archiviert), (0, 1, 1), "{:?}", e.abweichungen);
+        // Attribut archiviert: weder Attribut noch Varianten, der Produktname schon
+        let mut i = ist();
+        archiviere(&mut i.attribute, 10);
+        let e = fertig(&i);
+        assert_eq!(e.abweichungen.iter().filter(|a| a.art != Art::NurOdoo).map(|a| (a.bereich, a.feld)).collect::<Vec<_>>(), [(PRODUCTS, "Name")]);
+        // Variante archiviert: wird weder angemahnt noch an der Attributzeile gestrichen
+        let mut i = ist();
+        archiviere(&mut i.werte, 20);
+        archiviere(&mut i.werte, 21);
+        let e = fertig(&i);
+        assert!(e.abweichungen.iter().all(|a| !a.name.contains("Default") && !a.odoo.contains("Handarbeit") || a.feld == "Product Attributes / Values"), "{:?}", e.abweichungen);
+        assert!(text(&e.ergaenzungen[0][4]).starts_with("variantID0000001,__export__.wert_21"));
+        // daneben gibt es ein sichtbares Produkt mit demselben Namen
+        let mut i = ist();
+        archiviere(&mut i.produkte, 1);
+        i.produkte.saetze.insert(3, json!({ "id": 3, "name": "Calva anders", "active": true, "categ_id": [5, ""] }).as_object().unwrap().clone());
+        let e = fertig(&i);
+        assert_eq!(e.abweichungen.iter().filter(|a| a.name == "Calva anders").map(|a| (a.art, a.feld)).collect::<Vec<_>>(), [(Art::VonHand, "External ID")]);
+    }
+    #[test]
     fn archivierte_zaehlen_nicht_mit() {
         let p = || vec![produkt("Calva Helmet", "productid000001", "Calva Helmet", &["variantID0000001"], false)];
         let werte = [("Default", "variantID0000001", false)];
@@ -1029,7 +1119,7 @@ mod tests {
         mit(11, "attributeID0000001", false, &mut i);
         let e = vergleiche(soll(p(), &werte), &i, Optionen::default());
         assert_eq!((e.anzahl(Art::VonHand), e.anzahl(Art::Fehlt), e.anzahl(Art::Falsch)), (1, 0, 0), "{:?}", e.abweichungen);
-        assert!(e.abweichungen[0].odoo.contains("sichtbar ist Datenbank-ID 10"));
+        assert!(e.abweichungen[0].odoo.is_empty());
         assert!(e.attribute.is_empty());
     }
     #[test]
